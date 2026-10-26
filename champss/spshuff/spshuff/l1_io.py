@@ -6,12 +6,13 @@ from spshuff import decode, encode
 from spshuff.huff_utils import (
     check_eof,
     data_dtype,
-    feq,
     quantize_dequantize,
     summary_dtype,
 )
 
-THIS_VERSION = 5
+THIS_VERSION = 6
+# Version 6 stores a per-chunk channel bitmap and leaves out fully masked channels
+SUPPORTED_VERSIONS = (5, 6)
 
 
 file_dt = np.dtype(
@@ -59,9 +60,8 @@ class FileHeader:
         self.end = self.file_header["end"]
 
     def __str__(self):
-        return (
-            "FileHeader\n\tbeam {}\n\tnbins {}\n\tstart {}\n\tend {}\n\tversion {}\n"
-            .format(self.beam_number, self.nbins, self.start, self.end, self.version)
+        return "FileHeader\n\tbeam {}\n\tnbins {}\n\tstart {}\n\tend {}\n\tversion {}\n".format(
+            self.beam_number, self.nbins, self.start, self.end, self.version
         )
 
     def __eq__(self, other):
@@ -72,9 +72,9 @@ class FileHeader:
         file_header = np.fromfile(f, dtype=file_dt, count=1)[0]
         fversion = file_header["version"]
         if check_version:
-            assert fversion == THIS_VERSION, (
+            assert fversion in SUPPORTED_VERSIONS, (
                 f"Must use compatible spshuff version. File is version {fversion},"
-                f" spshuff is version {THIS_VERSION}"
+                f" spshuff supports versions {SUPPORTED_VERSIONS}"
             )
         return cls(file_header)
 
@@ -121,10 +121,6 @@ class ChunkHeader:
         self.frame0_nano = chunk_header["frame0_nano"]
         self.fpgaN = chunk_header["fpgaN"]
         self.fpga0 = chunk_header["fpga0"]
-
-    def to_file(self, f):
-        ar = np.array(self.chunk_header, dtype=chunk_dt)
-        f.write(ar.tobytes())
 
     def to_file(self, f):
         self.as_array().tofile(f)
@@ -315,13 +311,12 @@ class Chunk:
         return chunk_dt.itemsize + 2 * summary_dtype.itemsize + 2 * data_dtype.itemsize
 
     @classmethod
-    def from_file(cls, f, shape=None):
+    def from_file(cls, f, shape=None, version=THIS_VERSION):
         chunk_header = ChunkHeader.from_file(f)
 
         nfreq, ntime = chunk_header.shape
         nsamp = nfreq * ntime
         assert (nsamp % 8) == 0
-        nmask = nsamp // 8
 
         # if only a 1-D downsample is requested (e.g., only time or only frequency)
         # then the other shape member will probably be None, so we should replace
@@ -346,23 +341,35 @@ class Chunk:
 
             downsample_required = shape[0] != nfreq or shape[1] != ntime
 
-        means = np.fromfile(f, count=nfreq, dtype=summary_dtype)
-        variance = np.fromfile(f, count=nfreq, dtype=summary_dtype)
-        bad_mask_tight = np.fromfile(f, count=nmask, dtype=np.uint8)
+        # version >= 6 only stores channels that are not fully masked
+        if version >= 6:
+            chan_mask_tight = np.fromfile(f, count=(nfreq + 7) // 8, dtype=np.uint8)
+            keep = unpack_mask(chan_mask_tight)[:nfreq].astype(bool)
+        else:
+            keep = np.ones(nfreq, dtype=bool)
+        nkeep = int(keep.sum())
+
+        means = np.zeros(nfreq, dtype=summary_dtype)
+        variance = np.zeros(nfreq, dtype=summary_dtype)
+        means[keep] = np.fromfile(f, count=nkeep, dtype=summary_dtype)
+        variance[keep] = np.fromfile(f, count=nkeep, dtype=summary_dtype)
+        bad_mask_tight = np.fromfile(f, count=nkeep * ntime // 8, dtype=np.uint8)
 
         # make the bool bad mask from the tight packed bad mask
-        bad_mask = unpack_mask(bad_mask_tight).reshape((nfreq, ntime))
+        bad_mask = np.zeros((nfreq, ntime), dtype=np.uint8)
+        bad_mask[keep] = unpack_mask(bad_mask_tight).reshape((nkeep, ntime))
 
         if shape is not None and downsample_required:
             bad_mask2 = downsample(bad_mask, nds).astype(int).astype(bool)
             assert np.all(bad_mask2.shape == shape)
         nenc = np.fromfile(f, count=1, dtype=int)[0]  # encoded length (32 bit words)
 
-        ndat = nfreq * ntime
+        ndat = nkeep * ntime
         indat = np.fromfile(f, count=nenc, dtype=np.uint32)
         # indat = np.zeros(nenc//4,dtype=np.uint32)
-        data = decode(indat, ndat)
-        data = data.reshape((nfreq, ntime))
+        data = np.zeros((nfreq, ntime), dtype=data_dtype)
+        if nkeep > 0:
+            data[keep] = decode(indat, ndat).reshape((nkeep, ntime))
 
         if shape is not None and downsample_required:
             data2 = downsample(data * np.sqrt(variance)[:, None] + means[:, None], nds)
@@ -382,13 +389,16 @@ class Chunk:
             return cls(chunk_header, means, variance, bad_mask, data)
 
     def to_file(self, f):
+        # Writes the current version: fully masked channels are left out
+        keep = np.asarray(self.bad_mask).astype(bool).any(axis=1)
         self.chunk_header.to_file(f)
-        self.means.tofile(f)
-        self.variance.tofile(f)
-        pack_mask(self.bad_mask).tofile(f)  # consider compression
+        pack_mask(keep).tofile(f)
+        self.means[keep].tofile(f)
+        self.variance[keep].tofile(f)
+        pack_mask(self.bad_mask[keep]).tofile(f)  # consider compression
 
         nfreq, ntime = self.shape
-        data_enc = encode(self.data.reshape(nfreq * ntime))
+        data_enc = encode(np.ascontiguousarray(self.data[keep]).reshape(-1))
         n_enc = len(data_enc)
         np.array(
             [
@@ -569,7 +579,9 @@ class IntensityFile:
         assert self.file is not None
 
         if self.has_chunks():
-            this_chunk = Chunk.from_file(self.file, shape=self.ds_shape)
+            this_chunk = Chunk.from_file(
+                self.file, shape=self.ds_shape, version=self.fh.version
+            )
             self.chunks.append(this_chunk)
             return this_chunk
         else:
@@ -584,7 +596,9 @@ class IntensityFile:
         assert self.file is not None
 
         while self.has_chunks():
-            this_chunk = Chunk.from_file(self.file, shape=self.ds_shape)
+            this_chunk = Chunk.from_file(
+                self.file, shape=self.ds_shape, version=self.fh.version
+            )
             self.chunks.append(this_chunk)
 
     def __getitem__(self, key):
