@@ -311,10 +311,14 @@ class SinglePointingCandidate:
         """Return sigma as a function of summed harmonics."""
         raw_power_curve = self.best_raw_harmonic_powers
         harm_sigma_curve = np.zeros(len(raw_power_curve))
+        if "weights" in self.raw_harmonic_powers_array:
+            harm_weights = self.raw_harmonic_powers_array["weights"][:, 0]
+        else:
+            harm_weights = np.full(len(harm_sigma_curve), self.num_days)
         for i in range(len(harm_sigma_curve)):
             # sigma_sum_powers aso accepts array inputs which might be faster
             harm_sigma_curve[i] = sigma_sum_powers(
-                raw_power_curve[: i + 1].sum(), self.num_days * (i + 1)
+                raw_power_curve[: i + 1].sum(), harm_weights[: i + 1].sum()
             )
         return harm_sigma_curve
 

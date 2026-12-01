@@ -782,6 +782,9 @@ class Features:
             freq_bins = np.zeros(
                 (dm_idx_max - dm_idx_min, self.max_nharm, len(used_factors))
             )
+            harm_weights = np.zeros(
+                (self.max_nharm, len(used_factors)), dtype=np.uint16
+            )
             freq_bin_weights = pspec_meta_data.freq_bin_weights
             for factor_index, factor in enumerate(used_factors):
                 current_freq = cluster_freq * factor
@@ -833,6 +836,9 @@ class Features:
                     freq_bins[
                         array_dm_index, : len(best_bin_positions), factor_index
                     ] = best_bin_positions
+                harm_weights[: len(best_bin_positions), factor_index] = (
+                    freq_bin_weights[best_bin_positions]
+                )
 
                 # Now we are writing out the values out only when factor==1 for the
                 # dm-sigma and dm-freq-sigma array
@@ -973,6 +979,7 @@ class Features:
                 "dms": dm_labels,
                 "freqs": freq_labels,
                 "freq_bins": freq_bins.astype(np.uint32),
+                "weights": harm_weights,  # May break if pool_bins or factor !=1 is used
             }
 
             return (
