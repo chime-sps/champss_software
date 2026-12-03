@@ -32,25 +32,31 @@ from numba import njit, prange
 # ---------------------------------------------------------------------------
 
 @njit(parallel=True)
-def _orbital_sn_grid(SN_F0_MJD, f0_offsets, mjds_days, F_bins, phases, A_vals):
+def _orbital_sn_grid(SN_F0_MJD, f0_offsets, mjds_days, F_bins, phases, A_vals, F0_bases):
     """
     Evaluate the orbital S/N grid.
 
     Parameters
     ----------
-    SN_F0_MJD : float64 array (nF0, ndays)
-    f0_offsets : float64 array (nF0,)   – dF0 axis in Hz
+    SN_F0_MJD : float64 array (nF0_full, ndays) – full S/N panel used for the lookup
+    f0_offsets : float64 array (nF0_full,) – dF0 axis of SN_F0_MJD in Hz
     mjds_days  : float64 array (ndays,) – observation MJDs
     F_bins     : float64 array (nFbin,) – trial orbital frequencies, c/d
     phases     : float64 array (nPhase,)– trial phases ∈ [0, 1)
     A_vals     : float64 array (nA,)    – trial semi-amplitudes, Hz
+    F0_bases   : float64 array (nF0,)   – trial orbit-centre offsets, Hz
+
+    The orbit centre is restricted to F0_bases, but the S/N along the orbit is read from the
+    full panel, so orbits whose amplitude reaches beyond the range of F0_bases are evaluated
+    correctly (previously the lookup used only the F0_bases sub-panel and clamped to its edges).
 
     Returns
     -------
     grid : float64 array (nF0, nFbin, nPhase, nA)
         Summed S/N for each orbital parameter combination.
     """
-    nF0, ndays = SN_F0_MJD.shape
+    nF0_full, ndays = SN_F0_MJD.shape
+    nF0    = len(F0_bases)
     nFbin  = len(F_bins)
     nPhase = len(phases)
     nA     = len(A_vals)
@@ -61,7 +67,7 @@ def _orbital_sn_grid(SN_F0_MJD, f0_offsets, mjds_days, F_bins, phases, A_vals):
     two_pi = 2.0 * np.pi
 
     for iF0 in prange(nF0):
-        F0_base = f0_offsets[iF0]
+        F0_base = F0_bases[iF0]
         for iFbin in range(nFbin):
             F_bin = F_bins[iFbin]
             for iPhase in range(nPhase):
@@ -77,8 +83,8 @@ def _orbital_sn_grid(SN_F0_MJD, f0_offsets, mjds_days, F_bins, phases, A_vals):
                         k = int((F_total - F0min) / dF0 + 0.5)
                         if k < 0:
                             k = 0
-                        elif k >= nF0:
-                            k = nF0 - 1
+                        elif k >= nF0_full:
+                            k = nF0_full - 1
                         total_sn += SN_F0_MJD[k, j]
                     grid[iF0, iFbin, iPhase, iA] = total_sn
 
@@ -157,13 +163,15 @@ def run_orbital_search(SN_F0_MJD, f0_offsets, mjds):
         f"  Total iterations: {n_iter:,}"
     )
 
+    # orbit centres from the central quarter, S/N lookup along the orbit over the full panel
     SN_grid = _orbital_sn_grid(
-        SN_F0_search.astype(np.float64),
-        f0_search.astype(np.float64),
+        np.ascontiguousarray(SN_F0_MJD, dtype=np.float64),
+        np.asarray(f0_offsets, dtype=np.float64),
         mjds.astype(np.float64),
         F_bins.astype(np.float64),
         phases.astype(np.float64),
         A_vals.astype(np.float64),
+        f0_search.astype(np.float64),
     )
 
     # Incoherent baseline: best coherent sum at any constant F0 (full range)
