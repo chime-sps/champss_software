@@ -124,6 +124,21 @@ def find_all_dates_with_data(ra, dec, basepath, nday=0, start_date=""):
     type=str,
     help="What prefix to apply to the Docker Service name",
 )
+@click.option(
+    "--binary-vmax",
+    default=None,
+    type=float,
+    help=(
+        "Maximum orbital velocity in km/s for a velocity-based F0 search range after "
+        "folding (binary candidates). Default: +-2 phase wraps."
+    ),
+)
+@click.option(
+    "--f0-centre-offset",
+    default=0.0,
+    type=float,
+    help="Centre of the F0 search grid relative to the folding frequency (Hz); with --binary-vmax.",
+)
 def main(
     fs_id,
     db_port,
@@ -138,6 +153,8 @@ def main(
     workflow_buckets_name,
     docker_image_name,
     docker_service_name_prefix,
+    binary_vmax,
+    f0_centre_offset,
 ):
     db = db_utils.connect(host=db_host, port=db_port, name=db_name)
     source = db_api.get_followup_source(fs_id)
@@ -181,6 +198,8 @@ def main(
                 "foldpath": foldpath,
                 "datpath": datpath,
                 "overwrite_folding": overwrite_folding,
+                "binary_vmax": binary_vmax,
+                "f0_centre_offset": f0_centre_offset,
             }
             workflow_tags = [
                 "fold",
@@ -229,6 +248,13 @@ def main(
             ]
             if overwrite_folding:
                 args.append("--overwrite-folding")
+            if binary_vmax:
+                args += [
+                    "--binary-vmax",
+                    str(binary_vmax),
+                    "--f0-centre-offset",
+                    str(f0_centre_offset),
+                ]
             fold_candidate.main(
                 args=args,
                 standalone_mode=False,
