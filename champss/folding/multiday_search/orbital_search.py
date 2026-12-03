@@ -31,37 +31,46 @@ from numba import njit, prange
 # Numba search kernel
 # ---------------------------------------------------------------------------
 
+
 @njit(parallel=True)
-def _orbital_sn_grid(SN_F0_MJD, f0_offsets, mjds_days, F_bins, phases, A_vals):
+def _orbital_sn_grid(
+    SN_F0_MJD, f0_offsets, mjds_days, F_bins, phases, A_vals, F0_bases
+):
     """
     Evaluate the orbital S/N grid.
 
     Parameters
     ----------
-    SN_F0_MJD : float64 array (nF0, ndays)
-    f0_offsets : float64 array (nF0,)   – dF0 axis in Hz
+    SN_F0_MJD : float64 array (nF0_full, ndays) – full S/N panel used for the lookup
+    f0_offsets : float64 array (nF0_full,) – dF0 axis of SN_F0_MJD in Hz
     mjds_days  : float64 array (ndays,) – observation MJDs
     F_bins     : float64 array (nFbin,) – trial orbital frequencies, c/d
     phases     : float64 array (nPhase,)– trial phases ∈ [0, 1)
     A_vals     : float64 array (nA,)    – trial semi-amplitudes, Hz
+    F0_bases   : float64 array (nF0,)   – trial orbit-centre offsets, Hz
+
+    The orbit centre is restricted to F0_bases, but the S/N along the orbit is read from the
+    full panel, so orbits whose amplitude reaches beyond the range of F0_bases are evaluated
+    correctly (previously the lookup used only the F0_bases sub-panel and clamped to its edges).
 
     Returns
     -------
     grid : float64 array (nF0, nFbin, nPhase, nA)
         Summed S/N for each orbital parameter combination.
     """
-    nF0, ndays = SN_F0_MJD.shape
-    nFbin  = len(F_bins)
+    nF0_full, ndays = SN_F0_MJD.shape
+    nF0 = len(F0_bases)
+    nFbin = len(F_bins)
     nPhase = len(phases)
-    nA     = len(A_vals)
+    nA = len(A_vals)
 
-    grid  = np.zeros((nF0, nFbin, nPhase, nA))
-    dF0   = f0_offsets[1] - f0_offsets[0]
+    grid = np.zeros((nF0, nFbin, nPhase, nA))
+    dF0 = f0_offsets[1] - f0_offsets[0]
     F0min = f0_offsets[0]
     two_pi = 2.0 * np.pi
 
     for iF0 in prange(nF0):
-        F0_base = f0_offsets[iF0]
+        F0_base = F0_bases[iF0]
         for iFbin in range(nFbin):
             F_bin = F_bins[iFbin]
             for iPhase in range(nPhase):
@@ -77,8 +86,8 @@ def _orbital_sn_grid(SN_F0_MJD, f0_offsets, mjds_days, F_bins, phases, A_vals):
                         k = int((F_total - F0min) / dF0 + 0.5)
                         if k < 0:
                             k = 0
-                        elif k >= nF0:
-                            k = nF0 - 1
+                        elif k >= nF0_full:
+                            k = nF0_full - 1
                         total_sn += SN_F0_MJD[k, j]
                     grid[iF0, iFbin, iPhase, iA] = total_sn
 
@@ -88,6 +97,7 @@ def _orbital_sn_grid(SN_F0_MJD, f0_offsets, mjds_days, F_bins, phases, A_vals):
 # ---------------------------------------------------------------------------
 # High-level search driver
 # ---------------------------------------------------------------------------
+
 
 def run_orbital_search(SN_F0_MJD, f0_offsets, mjds):
     """
@@ -127,26 +137,26 @@ def run_orbital_search(SN_F0_MJD, f0_offsets, mjds):
     # Orbital frequency grid (cycles / day) — 4× finer than 1/T_total to
     # avoid missing orbits whose period falls between coarse bins
     F_bin_min = 1.0 / (10.0 * T_total)
-    F_bin_max = 0.5          # 2-day minimum period
-    dF_bin    = 1.0 / (4.0 * T_total)
+    F_bin_max = 0.5  # 2-day minimum period
+    dF_bin = 1.0 / (4.0 * T_total)
     F_bins = np.arange(F_bin_min, F_bin_max + 0.5 * dF_bin, dF_bin)
     if len(F_bins) == 0:
         return None
 
     # A grid: exact multiples of dF0_step up to F0_range / 4
-    nA     = max(4, int(round(F0_range / (4.0 * dF0_step))))
+    nA = max(4, int(round(F0_range / (4.0 * dF0_step))))
     A_vals = dF0_step * np.arange(1, nA + 1, dtype=np.float64)
 
     # Phase grid: 2× coarser than the 1-bin criterion (factor of 2 speed-up)
-    N_phi  = max(8, int(np.ceil(nA * np.pi)))   # ceil(nA * 2π) / 2
+    N_phi = max(8, int(np.ceil(nA * np.pi)))  # ceil(nA * 2π) / 2
     phases = np.linspace(0.0, 1.0, N_phi, endpoint=False)
 
     # F0 search: centre quarter of the full f0_offsets range
-    nF0_full   = len(f0_offsets)
-    i0 = nF0_full // 8 * 3          # start at 3/8
-    i1 = nF0_full // 8 * 5 + 1      # end   at 5/8  (quarter of full range)
-    f0_search      = f0_offsets[i0:i1]
-    SN_F0_search   = SN_F0_MJD[i0:i1, :]
+    nF0_full = len(f0_offsets)
+    i0 = nF0_full // 8 * 3  # start at 3/8
+    i1 = nF0_full // 8 * 5 + 1  # end   at 5/8  (quarter of full range)
+    f0_search = f0_offsets[i0:i1]
+    SN_F0_search = SN_F0_MJD[i0:i1, :]
 
     n_iter = len(f0_search) * len(F_bins) * N_phi * nA
     print(
@@ -157,41 +167,44 @@ def run_orbital_search(SN_F0_MJD, f0_offsets, mjds):
         f"  Total iterations: {n_iter:,}"
     )
 
+    # orbit centres from the central quarter, S/N lookup along the orbit over the full panel
     SN_grid = _orbital_sn_grid(
-        SN_F0_search.astype(np.float64),
-        f0_search.astype(np.float64),
+        np.ascontiguousarray(SN_F0_MJD, dtype=np.float64),
+        np.asarray(f0_offsets, dtype=np.float64),
         mjds.astype(np.float64),
         F_bins.astype(np.float64),
         phases.astype(np.float64),
         A_vals.astype(np.float64),
+        f0_search.astype(np.float64),
     )
 
     # Incoherent baseline: best coherent sum at any constant F0 (full range)
     baseline_sn = float(np.max(np.sum(SN_F0_MJD, axis=1)))
-    best_sn     = float(SN_grid.max())
+    best_sn = float(SN_grid.max())
 
     idx = np.unravel_index(int(np.argmax(SN_grid)), SN_grid.shape)
     iF0, iFbin, iPhase, iA = idx
 
     return dict(
-        SN_grid     = SN_grid,
-        F_bins      = F_bins,
-        phases      = phases,
-        A_vals      = A_vals,
-        f0_search   = f0_search,
-        best_sn     = best_sn,
-        baseline_sn = baseline_sn,
-        F0_best     = float(f0_search[iF0]),
-        F_bin_best  = float(F_bins[iFbin]),
-        phase_best  = float(phases[iPhase]),
-        A_best      = float(A_vals[iA]),
-        indices     = idx,
+        SN_grid=SN_grid,
+        F_bins=F_bins,
+        phases=phases,
+        A_vals=A_vals,
+        f0_search=f0_search,
+        best_sn=best_sn,
+        baseline_sn=baseline_sn,
+        F0_best=float(f0_search[iF0]),
+        F_bin_best=float(F_bins[iFbin]),
+        phase_best=float(phases[iPhase]),
+        A_best=float(A_vals[iA]),
+        indices=idx,
     )
 
 
 # ---------------------------------------------------------------------------
 # Plotting helpers (called from SemicoherentFoldSearch.plot)
 # ---------------------------------------------------------------------------
+
 
 def overlay_orbit(ax_2d, ax_top, orbit, f0_offsets, mjds, SN_F0_MJD):
     """
@@ -207,39 +220,44 @@ def overlay_orbit(ax_2d, ax_top, orbit, f0_offsets, mjds, SN_F0_MJD):
     mjds        : ndarray (ndays,)
     SN_F0_MJD  : ndarray (nF0, ndays)
     """
-    F0_best    = orbit['F0_best']
-    F_bin_best = orbit['F_bin_best']
-    phase_best = orbit['phase_best']
-    A_best     = orbit['A_best']
+    F0_best = orbit["F0_best"]
+    F_bin_best = orbit["F_bin_best"]
+    phase_best = orbit["phase_best"]
+    A_best = orbit["A_best"]
 
     # Dense curve for the 2D overlay (x=dF0 in mHz, y=MJD – transposed layout)
     mjd_dense = np.linspace(float(mjds.min()), float(mjds.max()), 500)
     F_curve = F0_best + A_best * np.cos(
         2.0 * np.pi * (mjd_dense * F_bin_best - phase_best)
     )
-    ax_2d.plot(F_curve, mjd_dense,
-               color='white', lw=0.8, ls=':', alpha=0.9, zorder=5)
+    ax_2d.plot(F_curve, mjd_dense, color="white", lw=0.8, ls=":", alpha=0.9, zorder=5)
 
     # De-orbited top marginal: roll each day's S/N column by the predicted
     # orbital bin offset, then take the mean over days.  This collapses the
     # sinusoidal track onto the rest frequency and stays on the same y-scale
     # as the existing incoherent mean profile.
-    nF0  = len(f0_offsets)
-    dF0  = f0_offsets[1] - f0_offsets[0]
+    nF0 = len(f0_offsets)
+    dF0 = f0_offsets[1] - f0_offsets[0]
     rolled = np.empty_like(SN_F0_MJD)
     for j, mjd in enumerate(mjds):
         delta_F = A_best * np.cos(2.0 * np.pi * (mjd * F_bin_best - phase_best))
-        shift   = int(round(delta_F / dF0))
+        shift = int(round(delta_F / dF0))
         rolled[:, j] = np.roll(SN_F0_MJD[:, j], -shift)
 
     orbit_profile = rolled.mean(axis=1)
-    orbitprof_std = np.std(np.sort(orbit_profile)[:3*len(orbit_profile)//4] )
-    orbitprof_mean = np.mean(np.sort(orbit_profile)[:3*len(orbit_profile)//4] )
-    orbit_profile = (orbit_profile - orbitprof_mean)/orbitprof_std
+    orbitprof_std = np.std(np.sort(orbit_profile)[: 3 * len(orbit_profile) // 4])
+    orbitprof_mean = np.mean(np.sort(orbit_profile)[: 3 * len(orbit_profile) // 4])
+    orbit_profile = (orbit_profile - orbitprof_mean) / orbitprof_std
 
-    ax_top.plot(f0_offsets, orbit_profile, color='tab:orange', lw=1, alpha=0.8,
-                label='Best Orbit')
-    ax_top.legend(fontsize=8, framealpha=0.5, loc='upper right')
+    ax_top.plot(
+        f0_offsets,
+        orbit_profile,
+        color="tab:orange",
+        lw=1,
+        alpha=0.8,
+        label="Best Orbit",
+    )
+    ax_top.legend(fontsize=8, framealpha=0.5, loc="upper right")
 
 
 def add_corner_plot(fig, gs_corner, orbit):
@@ -253,24 +271,32 @@ def add_corner_plot(fig, gs_corner, orbit):
     gs_corner : GridSpecFromSubplotSpec – 4 rows × 4 cols
     orbit     : dict returned by run_orbital_search
     """
-    SN_grid   = orbit['SN_grid']        # (nF0_search, nFbin, nPhase, nA)
-    F_bins    = orbit['F_bins']
-    phases    = orbit['phases']
-    A_vals    = orbit['A_vals']
-    f0_search = orbit['f0_search']
+    SN_grid = orbit["SN_grid"]  # (nF0_search, nFbin, nPhase, nA)
+    F_bins = orbit["F_bins"]
+    phases = orbit["phases"]
+    A_vals = orbit["A_vals"]
+    f0_search = orbit["f0_search"]
 
     # Convert F_bin axis to P_orb (days) — flip so the axis is ascending
     P_orb_vals = 1.0 / F_bins[::-1]
-    SN_grid_p  = SN_grid[:, ::-1, :, :]   # flip F_bin axis to match P_orb order
-    best_P_orb = 1.0 / orbit['F_bin_best']
+    SN_grid_p = SN_grid[:, ::-1, :, :]  # flip F_bin axis to match P_orb order
+    best_P_orb = 1.0 / orbit["F_bin_best"]
 
-    param_axes   = [f0_search * 1e3, P_orb_vals, phases, A_vals * 1e3]
-    param_labels = [r'$\Delta F_0$ (mHz)', r'$P_\mathrm{orb}$ (day)',
-                    r'Phase', r'$A$ (mHz)']
-    best_vals    = [orbit['F0_best'] * 1e3, best_P_orb,
-                    orbit['phase_best'], orbit['A_best'] * 1e3]
+    param_axes = [f0_search * 1e3, P_orb_vals, phases, A_vals * 1e3]
+    param_labels = [
+        r"$\Delta F_0$ (mHz)",
+        r"$P_\mathrm{orb}$ (day)",
+        r"Phase",
+        r"$A$ (mHz)",
+    ]
+    best_vals = [
+        orbit["F0_best"] * 1e3,
+        best_P_orb,
+        orbit["phase_best"],
+        orbit["A_best"] * 1e3,
+    ]
 
-    SN_grid = SN_grid_p   # use the flipped grid throughout
+    SN_grid = SN_grid_p  # use the flipped grid throughout
 
     nparams = 4
 
@@ -279,7 +305,7 @@ def add_corner_plot(fig, gs_corner, orbit):
     for row in range(nparams):
         for col in range(nparams):
             if col > row:
-                continue   # upper triangle – handled separately
+                continue  # upper triangle – handled separately
             ax = fig.add_subplot(gs_corner[row, col])
             axes[row][col] = ax
 
@@ -287,8 +313,8 @@ def add_corner_plot(fig, gs_corner, orbit):
                 # 1-D marginal: max over all other axes
                 other = tuple(k for k in range(nparams) if k != row)
                 profile = SN_grid.max(axis=other)
-                ax.plot(param_axes[row], profile, color='tab:blue', lw=1)
-                ax.axvline(best_vals[row], color='tab:orange', lw=1, ls='--')
+                ax.plot(param_axes[row], profile, color="tab:blue", lw=1)
+                ax.axvline(best_vals[row], color="tab:orange", lw=1, ls="--")
                 ax.set_xlim(param_axes[row][0], param_axes[row][-1])
                 ax.set_yticks([])
             else:
@@ -297,10 +323,15 @@ def add_corner_plot(fig, gs_corner, orbit):
                 sn_2d = SN_grid.max(axis=other)
                 # sn_2d has shape corresponding to axes [col, row] (col < row)
                 # pcolormesh wants (x, y) = (col_axis, row_axis)
-                ax.pcolormesh(param_axes[col], param_axes[row],
-                              sn_2d.T, cmap='viridis', shading='auto')
-                ax.axhline(best_vals[row], color='tab:orange', lw=0.8, alpha=0.8)
-                ax.axvline(best_vals[col], color='tab:orange', lw=0.8, alpha=0.8)
+                ax.pcolormesh(
+                    param_axes[col],
+                    param_axes[row],
+                    sn_2d.T,
+                    cmap="viridis",
+                    shading="auto",
+                )
+                ax.axhline(best_vals[row], color="tab:orange", lw=0.8, alpha=0.8)
+                ax.axvline(best_vals[col], color="tab:orange", lw=0.8, alpha=0.8)
 
             # Axis labels only on edges
             if row == nparams - 1:
@@ -317,21 +348,29 @@ def add_corner_plot(fig, gs_corner, orbit):
 
     # Upper-triangle cell (0, nparams-1): print orbital parameters
     ax_text = fig.add_subplot(gs_corner[0, nparams - 1])
-    ax_text.axis('off')
-    T0_mjd = orbit['phase_best'] / orbit['F_bin_best'] if orbit['F_bin_best'] != 0 else 0.0
-    P_orb  = 1.0 / orbit['F_bin_best'] if orbit['F_bin_best'] != 0 else float('inf')
+    ax_text.axis("off")
+    T0_mjd = (
+        orbit["phase_best"] / orbit["F_bin_best"] if orbit["F_bin_best"] != 0 else 0.0
+    )
+    P_orb = 1.0 / orbit["F_bin_best"] if orbit["F_bin_best"] != 0 else float("inf")
     lines = [
-        r'Best-fit orbit',
-        r'',
-        rf"$\Delta F_0 = {orbit['F0_best']*1e3:.3f}$ mHz",
+        r"Best-fit orbit",
+        r"",
+        rf"$\Delta F_0 = {orbit['F0_best'] * 1e3:.3f}$ mHz",
         rf"$P_\mathrm{{orb}} = {P_orb:.2f}$ d",
         rf"$\phi = {orbit['phase_best']:.3f}$",
-        rf"$A = {orbit['A_best']*1e3:.3f}$ mHz",
-        r'',
+        rf"$A = {orbit['A_best'] * 1e3:.3f}$ mHz",
+        r"",
         rf"S/N$_\mathrm{{orb}}$ = {orbit['best_sn']:.1f}",
         rf"S/N$_\mathrm{{base}}$ = {orbit['baseline_sn']:.1f}",
     ]
-    ax_text.text(0.05, 0.95, '\n'.join(lines),
-                 transform=ax_text.transAxes,
-                 va='top', ha='left', fontsize=9,
-                 family='monospace')
+    ax_text.text(
+        0.05,
+        0.95,
+        "\n".join(lines),
+        transform=ax_text.transAxes,
+        va="top",
+        ha="left",
+        fontsize=9,
+        family="monospace",
+    )

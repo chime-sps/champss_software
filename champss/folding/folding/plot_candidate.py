@@ -5,11 +5,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy.constants import c
-from scipy.optimize import curve_fit
 from astropy.time import Time
 from astropy.coordinates import SkyCoord
 
-from folding.utilities.archives import clean_foldspec, get_SN, readpsrarch, compute_profile_SNs
+from folding.utilities.archives import (
+    clean_foldspec,
+    get_SN,
+    readpsrarch,
+    compute_profile_SNs,
+)
 from folding.known_source_matching import find_matching_sources
 from matplotlib.gridspec import GridSpec
 from multiday_search.phase_aligned_search import phase_loop
@@ -17,13 +21,19 @@ from numba import njit, prange, set_num_threads
 
 
 def compute_accel_steps(
-    dts, f0, npbin, vmax=500 * u.km / u.s, Pbmin=2 * u.hour, phase_accuracy=1.0 / 256,
-    stack_binary_search=False, f1_maxbins=2048,
+    dts,
+    f0,
+    npbin,
+    vmax=500 * u.km / u.s,
+    Pbmin=2 * u.hour,
+    phase_accuracy=1.0 / 256,
+    stack_binary_search=False,
+    f1_maxbins=2048,
 ):
     """
     Compute the f0 and f1 search grid for acceleration search.
 
-    By default, restrict f0 search range for +- one PS bin (e.g. +- one phase wrap). 
+    By default, restrict f0 search range for +- one PS bin (e.g. +- one phase wrap).
     Set stack_binary_search=True for binary candidates identified in power spectrum stacks,
     where f0 range is set by maximum orbital velocity.
 
@@ -56,8 +66,10 @@ def compute_accel_steps(
     """
     Tobs = max(dts) - min(dts)
     if phase_accuracy < 1.0 / npbin:
-        print("Warning: phase accuracy finer than one phase is unnecessary, "
-              "setting to one phase bin.")
+        print(
+            "Warning: phase accuracy finer than one phase is unnecessary, "
+            "setting to one phase bin."
+        )
         phase_accuracy = np.max([phase_accuracy, 1.0 / npbin])
 
     # Calculate dfmax based on velocity (for binary systems)
@@ -84,8 +96,10 @@ def compute_accel_steps(
     if f1_points > f1_maxbins:
         n_f1_downsample = int(np.ceil(f1_points / f1_maxbins))
         f1_points = f1_points // n_f1_downsample
-        print(f"Warning: f1_points exceeds {f1_maxbins}, downsampling by factor "
-                f"{n_f1_downsample} to {f1_points} points.")
+        print(
+            f"Warning: f1_points exceeds {f1_maxbins}, downsampling by factor "
+            f"{n_f1_downsample} to {f1_points} points."
+        )
 
     f0s = np.linspace(-dfmax, dfmax, f0_points, endpoint=True)
     f1s = np.linspace(-f1max, f1max, f1_points, endpoint=True)
@@ -171,14 +185,16 @@ def plot_candidate_archive(
         Whether to perform acceleration search (default True)
     dm_search : bool
         Whether to perform DM search (default True)
-    f0search : dict, optional
-        If provided, performs F0 search instead of accel_search.
-        Dictionary containing parameters to pass to compute_accel_steps.
-        Common parameters include:
+    f0search : bool or dict, optional
+        If truthy, performs F0 search instead of accel_search. True uses the default
+        range of compute_accel_steps (two phase wraps). A dict is passed on to
+        compute_accel_steps. Common parameters include:
         - 'stack_binary_search': bool, use velocity-based f0 range
-        - 'vmax': astropy.Quantity, maximum orbital velocity
+        - 'vmax': astropy.Quantity or float in km/s, maximum orbital velocity
         - 'Pbmin': astropy.Quantity, minimum binary period
         - 'phase_accuracy': float, required phase accuracy
+        - 'f0_centre_offset': float in Hz, centre of the F0 grid relative to the
+          folding frequency (not passed to compute_accel_steps)
     foldpath : str
         Base path for saving folded candidate plots
     plot_bw : bool
@@ -194,16 +210,16 @@ def plot_candidate_archive(
     # Initialize storage for npz panel data (populated during search blocks)
     _npz = {}
 
-    sigma = cand_info.get('sigma', None)
-    ap = cand_info.get('ap', None)
+    sigma = cand_info.get("sigma", None)
+    ap = cand_info.get("ap", None)
 
     # Set color scheme based on plot_bw
     if plot_bw:
-        plot_color = 'black'
-        cmap_name = 'Greys'
+        plot_color = "black"
+        cmap_name = "Greys"
     else:
-        plot_color = 'tab:blue'
-        cmap_name = 'viridis'
+        plot_color = "tab:blue"
+        cmap_name = "viridis"
 
     data, params = readpsrarch(fn)
     F = params["F"]
@@ -213,7 +229,7 @@ def plot_candidate_archive(
     ra = params["ra"]
     dec = params["dec"]
     f0 = params["f0"]
-    P0 = 1/f0
+    P0 = 1 / f0
 
     # Extract info from active pointing if available
     max_beam = None
@@ -222,13 +238,14 @@ def plot_candidate_archive(
     maxdm = None
     if ap is not None and len(ap) > 0:
         ap0 = ap[0]
-        if hasattr(ap0, 'max_beams') and ap0.max_beams:
-            max_beam = ap0.max_beams[0].get('beam', None)
-        if hasattr(ap0, 'maxdm'):
+        if hasattr(ap0, "max_beams") and ap0.max_beams:
+            max_beam = ap0.max_beams[0].get("beam", None)
+        if hasattr(ap0, "maxdm"):
             maxdm = ap0.maxdm
 
     try:
         from beamformer.utilities.dm import DMMap
+
         dmm = DMMap()
         dm_ne2025 = dmm.get_dm_ne2025(latitude=dec, longitude=ra)
         dm_ymw16 = dmm.get_dm_ymw16(latitude=dec, longitude=ra)
@@ -255,7 +272,7 @@ def plot_candidate_archive(
 
     # Save time-phase before any F0/F1 phase correction (nominal fold)
     if save_panels_npz:
-        _npz['fs_time_phase_nominal'] = np.nanmean(fs_bin, 1)
+        _npz["fs_time_phase_nominal"] = np.nanmean(fs_bin, 1)
 
     fig = plt.figure(figsize=(12, 22))
 
@@ -292,7 +309,7 @@ def plot_candidate_archive(
     ax_sky = fig.add_subplot(gs[3:8, 10:17])
     ax_sky.yaxis.tick_right()
     ax_sky.yaxis.set_label_position("right")
-    
+
     plt.subplots_adjust(hspace=0.1, wspace=0.1, bottom=0.4)
 
     # Initialize search result variables
@@ -308,7 +325,10 @@ def plot_candidate_archive(
         print(f"Acceleration search with {len(f0s)} F0, {len(f1s)} F1 trials")
 
         prof2D = np.mean(fs_bin.squeeze(), 1)
-        chi2_grid = phase_loop(prof2D, dts, f0s, f1s, metric=1)
+        # A signal at true frequency f0_fold + df0 (and f1) drifts in folded phase by
+        # -(df0 * t + f1 * t^2 / 2); phase_loop aligns a drift of +(f0 * t + ...), so pass the
+        # negated axes. chi2_grid[i, j] then belongs to the true offsets f0s[i], f1s[j].
+        chi2_grid = phase_loop(prof2D, dts, -f0s, -f1s, metric=1)
         i_f0, i_f1 = np.unravel_index(np.argmax(chi2_grid), chi2_grid.shape)
         f0_best = f0s[i_f0]
         f1_best = f1s[i_f1]
@@ -319,7 +339,7 @@ def plot_candidate_archive(
         i_phis = (dphis * npbin).astype("int")
         if not f0search:
             for i in range(fs_bin.shape[0]):
-                fs_bin[i] = np.roll(fs_bin[i], -i_phis[i], axis=-1)
+                fs_bin[i] = np.roll(fs_bin[i], i_phis[i], axis=-1)
         else:
             print("Computing accel grid, but only showing profile from F0 search")
 
@@ -353,8 +373,16 @@ def plot_candidate_archive(
         dts = dts - np.median(dts)
         npbin = fs_bin.shape[-1]
 
-        # Get F0 steps using compute_accel_steps (ignore F1 steps)
-        f0s, _ = compute_accel_steps(dts, f0, npbin)
+        # Get F0 steps using compute_accel_steps (ignore F1 steps). A dict passed as
+        # f0search is forwarded to compute_accel_steps (e.g. stack_binary_search and
+        # vmax for binary candidates); "f0_centre_offset" (Hz) shifts the grid, e.g.
+        # to centre it on the U-shape centre instead of the folding frequency.
+        f0search_kwargs = dict(f0search) if isinstance(f0search, dict) else {}
+        f0_centre_offset = float(f0search_kwargs.pop("f0_centre_offset", 0.0))
+        if "vmax" in f0search_kwargs and not hasattr(f0search_kwargs["vmax"], "unit"):
+            f0search_kwargs["vmax"] = float(f0search_kwargs["vmax"]) * u.km / u.s
+        f0s, _ = compute_accel_steps(dts, f0, npbin, **f0search_kwargs)
+        f0s = f0s + f0_centre_offset
 
         print(f"F0 search over {len(f0s)} trials from {f0s[0]:.2e} to {f0s[-1]:.2e} Hz")
 
@@ -365,14 +393,15 @@ def plot_candidate_archive(
         F0profs = np.zeros((len(f0s), npbin))
 
         for i_f0, df0 in enumerate(f0s):
-            # Calculate phase shifts for this F0 offset
+            # A signal at true frequency f0_fold + df0 drifts in folded phase by -df0 * t
+            # (its pulses arrive slightly earlier each turn), so undo it by rolling forward.
             dphis = df0 * dts
             i_phis = (dphis * npbin).astype("int")
 
             # Shift each time sample and average
             prof2D_shifted = np.copy(prof2D)
             for i_t in range(prof2D_shifted.shape[0]):
-                prof2D_shifted[i_t] = np.roll(prof2D_shifted[i_t], -i_phis[i_t])
+                prof2D_shifted[i_t] = np.roll(prof2D_shifted[i_t], i_phis[i_t])
 
             # Average over time to get profile
             F0profs[i_f0] = np.nanmean(prof2D_shifted, 0)
@@ -385,28 +414,32 @@ def plot_candidate_archive(
 
         # Capture F0 search panels for npz
         if save_panels_npz:
-            _npz['f0s'] = f0s.copy()
-            _npz['F0_SNs'] = F0_SNs.copy()
-            _npz['F0profs'] = F0profs.copy()
+            _npz["f0s"] = f0s.copy()
+            _npz["F0_SNs"] = F0_SNs.copy()
+            _npz["F0profs"] = F0profs.copy()
 
-        # Apply best F0 correction to fs_bin for subsequent plots
+        # Apply best F0 correction to fs_bin for subsequent plots (same sign as above)
         dphis = f0_best * dts
         i_phis = (dphis * npbin).astype("int")
         for i in range(fs_bin.shape[0]):
-            fs_bin[i] = np.roll(fs_bin[i], -i_phis[i], axis=-1)
+            fs_bin[i] = np.roll(fs_bin[i], i_phis[i], axis=-1)
 
         # Plot phase-F0 grid (similar to DM-phase panel)
         F0profs_tiled = np.tile(F0profs, (1, 2))  # Tile for 2 rotations
         ax3.pcolormesh(np.linspace(0, 2, 2 * npbin), f0s, F0profs_tiled, cmap=cmap_name)
         ax3left.plot(-F0_SNs, f0s, color=plot_color)
-        ax3top.plot(np.linspace(0, 2, len(F0_prof_best) * 2), np.tile(F0_prof_best, 2), color=plot_color)
+        ax3top.plot(
+            np.linspace(0, 2, len(F0_prof_best) * 2),
+            np.tile(F0_prof_best, 2),
+            color=plot_color,
+        )
         ax3left.set_yticks([])
         ax3left.set_xticks([])
         ax3top.set_xticks([])
         ax3top.set_yticks([])
         ax3.yaxis.tick_right()
         ax3.yaxis.set_label_position("right")
-        #ax3.set_xlabel("Phase", fontsize=16)
+        # ax3.set_xlabel("Phase", fontsize=16)
         ax3.set_xticks([])
         ax3.set_ylabel(r"$\Delta$F0 (Hz)", fontsize=12)
         ax3top.set_xlim(0, 2)
@@ -420,8 +453,10 @@ def plot_candidate_archive(
         freq = F[::binf]
         f_ref = np.max(freq)
         DM_constant = 1.0 / 2.41e-4
-        tsamp_pbin = 1 / (f0*npbin)
-        dDM = 2 * tsamp_pbin / (DM_constant * (1.0 / np.min(freq)**2 - 1.0 / f_ref**2))
+        tsamp_pbin = 1 / (f0 * npbin)
+        dDM = (
+            2 * tsamp_pbin / (DM_constant * (1.0 / np.min(freq) ** 2 - 1.0 / f_ref**2))
+        )
         nDM = int(np.ceil(2 * dm / dDM))
         print(f"DM search over {nDM} trials with dDM = {dDM:.2f} pc cm^-3")
         DMs = np.linspace(0, nDM * dDM, nDM)
@@ -440,9 +475,9 @@ def plot_candidate_archive(
 
         # Capture DM search panels for npz (before tiling)
         if save_panels_npz:
-            _npz['DM_SNs'] = DM_SNs.copy()
-            _npz['DMs'] = (dm + DMs).copy()   # absolute DM values
-            _npz['freq'] = freq[:fs_fp.shape[0]].copy()
+            _npz["DM_SNs"] = DM_SNs.copy()
+            _npz["DMs"] = (dm + DMs).copy()  # absolute DM values
+            _npz["freq"] = freq[: fs_fp.shape[0]].copy()
 
         DMprofs = np.tile(DMprofs, (1, 2))
         DM_prof = DMprofs[i_dm_best]
@@ -468,8 +503,8 @@ def plot_candidate_archive(
 
     # Capture freq-phase and time-phase before tiling (for npz panels)
     if save_panels_npz:
-        _npz['fs_freq_phase'] = np.nanmean(fs_bin, 0)   # (nfreq, nphase)
-        _npz['fs_time_phase'] = np.nanmean(fs_bin, 1)   # (ntime, nphase)
+        _npz["fs_freq_phase"] = np.nanmean(fs_bin, 0)  # (nfreq, nphase)
+        _npz["fs_time_phase"] = np.nanmean(fs_bin, 1)  # (ntime, nphase)
 
     profile = np.nanmean(np.nanmean(fs_bin, 0), 0)
     SNR_val, SNprof = get_SN(profile, return_profile=True)
@@ -483,23 +518,23 @@ def plot_candidate_archive(
 
     # Find and categorize nearby known sources
     ks_result = find_matching_sources(ra, dec, f0, T, max_beam=max_beam)
-    ks_df = pd.DataFrame(ks_result['ks_df_data'], columns=ks_result['column_labels'])
-    likely_match_count = ks_result['likely_match_count']
-    ks_is_psr_scraper = ks_result['ks_is_psr_scraper']
-    ks_positions_match = ks_result['ks_positions_match']
-    ks_positions_arc = ks_result['ks_positions_arc']
-    ks_positions_scraper = ks_result['ks_positions_scraper']
-    ks_positions_other = ks_result['ks_positions_other']
-    arc_positions = ks_result['arc_positions']
-    num_sources_not_displayed = ks_result['num_sources_not_displayed']
+    ks_df = pd.DataFrame(ks_result["ks_df_data"], columns=ks_result["column_labels"])
+    likely_match_count = ks_result["likely_match_count"]
+    ks_is_psr_scraper = ks_result["ks_is_psr_scraper"]
+    ks_positions_match = ks_result["ks_positions_match"]
+    ks_positions_arc = ks_result["ks_positions_arc"]
+    ks_positions_scraper = ks_result["ks_positions_scraper"]
+    ks_positions_other = ks_result["ks_positions_other"]
+    arc_positions = ks_result["arc_positions"]
+    num_sources_not_displayed = ks_result["num_sources_not_displayed"]
 
     # Plot sky position scatter plot
     # Set colors based on plot_bw mode
-    arc_color = 'grey' if plot_bw else 'tab:orange'
-    match_color = 'black' if plot_bw else 'red'
-    arc_source_color = 'black' if plot_bw else 'tab:orange'
-    scraper_color = 'grey' if plot_bw else 'blue'
-    other_color = 'grey'
+    arc_color = "grey" if plot_bw else "tab:orange"
+    match_color = "black" if plot_bw else "red"
+    arc_source_color = "black" if plot_bw else "tab:orange"
+    scraper_color = "grey" if plot_bw else "blue"
+    other_color = "grey"
 
     # Plot the arc if available
     if arc_positions is not None:
@@ -508,34 +543,81 @@ def plot_candidate_archive(
         # Handle RA wrap-around (plot in two segments if needed)
         ra_break_idx = np.argmax(np.abs(np.diff(arc_ras)))
         if np.abs(np.diff(arc_ras))[ra_break_idx] > 100.0:
-            ax_sky.plot(arc_ras[:ra_break_idx + 1], arc_decs[:ra_break_idx + 1],
-                        c=arc_color, ls=':', lw=1.5, zorder=1, label='EW Arc')
-            ax_sky.plot(arc_ras[ra_break_idx + 1:], arc_decs[ra_break_idx + 1:],
-                        c=arc_color, ls=':', lw=1.5, zorder=1)
+            ax_sky.plot(
+                arc_ras[: ra_break_idx + 1],
+                arc_decs[: ra_break_idx + 1],
+                c=arc_color,
+                ls=":",
+                lw=1.5,
+                zorder=1,
+                label="EW Arc",
+            )
+            ax_sky.plot(
+                arc_ras[ra_break_idx + 1 :],
+                arc_decs[ra_break_idx + 1 :],
+                c=arc_color,
+                ls=":",
+                lw=1.5,
+                zorder=1,
+            )
         else:
-            ax_sky.plot(arc_ras, arc_decs, c=arc_color, ls=':', lw=1.5, zorder=1, label='EW Arc')
+            ax_sky.plot(
+                arc_ras, arc_decs, c=arc_color, ls=":", lw=1.5, zorder=1, label="EW Arc"
+            )
 
-    ax_sky.scatter(ra, dec, s=150, c='k', marker='*', label='Candidate', zorder=10)
+    ax_sky.scatter(ra, dec, s=150, c="k", marker="*", label="Candidate", zorder=10)
     dra_arc = 0
     if ks_positions_match:
         ras_match, decs_match = zip(*ks_positions_match)
         dra_arc = np.max(np.abs(ra - np.array(ras_match)))
-        ax_sky.scatter(ras_match, decs_match, s=80, c=match_color, marker='o', label='Harmonic match', zorder=5)
+        ax_sky.scatter(
+            ras_match,
+            decs_match,
+            s=80,
+            c=match_color,
+            marker="o",
+            label="Harmonic match",
+            zorder=5,
+        )
     if ks_positions_arc:
         ras_arc, decs_arc = zip(*ks_positions_arc)
-        ax_sky.scatter(ras_arc, decs_arc, s=60, c=arc_source_color, marker='d', label='Arc source', zorder=6)
+        ax_sky.scatter(
+            ras_arc,
+            decs_arc,
+            s=60,
+            c=arc_source_color,
+            marker="d",
+            label="Arc source",
+            zorder=6,
+        )
     if ks_positions_scraper:
         ras_scraper, decs_scraper = zip(*ks_positions_scraper)
-        ax_sky.scatter(ras_scraper, decs_scraper, s=50, c=scraper_color, marker='s', label='Scraper', zorder=4)
+        ax_sky.scatter(
+            ras_scraper,
+            decs_scraper,
+            s=50,
+            c=scraper_color,
+            marker="s",
+            label="Scraper",
+            zorder=4,
+        )
     if ks_positions_other:
         ras_other, decs_other = zip(*ks_positions_other)
-        ax_sky.scatter(ras_other, decs_other, s=50, c=other_color, marker='o', label='Other', zorder=3)
-    xlim_sky = max([5/np.cos(dec*u.deg), dra_arc])
+        ax_sky.scatter(
+            ras_other,
+            decs_other,
+            s=50,
+            c=other_color,
+            marker="o",
+            label="Other",
+            zorder=3,
+        )
+    xlim_sky = max([5 / np.cos(dec * u.deg), dra_arc])
     ax_sky.set_xlim(ra - xlim_sky, ra + xlim_sky)
     ax_sky.set_ylim(dec - 5, dec + 5)
-    ax_sky.set_xlabel('RA (deg)', fontsize=10, labelpad=-2)
-    ax_sky.set_ylabel('Dec (deg)', fontsize=12)
-    ax_sky.legend(loc='upper left', fontsize=8)
+    ax_sky.set_xlabel("RA (deg)", fontsize=10, labelpad=-2)
+    ax_sky.set_ylabel("Dec (deg)", fontsize=12)
+    ax_sky.legend(loc="upper left", fontsize=8)
     ax_sky.tick_params(direction="in", length=6)
 
     ax1.imshow(
@@ -572,7 +654,7 @@ def plot_candidate_archive(
     ax0.set_xticks([])
 
     # Compute galactic coordinates
-    coord = SkyCoord(ra=ra * u.deg, dec=dec * u.deg, frame='icrs')
+    coord = SkyCoord(ra=ra * u.deg, dec=dec * u.deg, frame="icrs")
     gal_l = coord.galactic.l.deg
     gal_b = coord.galactic.b.deg
 
@@ -584,28 +666,55 @@ def plot_candidate_archive(
     maxdm_str = f"{maxdm:.1f}" if maxdm is not None else "N/A"
     dm_best_str = f"{dm_best:.2f}" if dm_best is not None else "N/A"
     df0_best_str = f"{f0_best:.2e}" if f0_best is not None else "N/A"
-    f0_best_str = f"{f0+f0_best:.5f}" if f0_best is not None else "N/A"
+    f0_best_str = f"{f0 + f0_best:.5f}" if f0_best is not None else "N/A"
     f1_best_str = f"{f1_best:.2e}" if f1_best is not None else "N/A"
-    P0_best = 1/(f0+f0_best) if f0_best is not None else "N/A"
+    P0_best = 1 / (f0 + f0_best) if f0_best is not None else "N/A"
     P0_best_str = f"{P0_best:.5f}" if P0_best is not None else "N/A"
 
     # 5 columns x 4 rows layout
     cand_params_text = [
-        [rf"{psr}", f"RA: {ra:.2f}", rf"$g_l$: {gal_l:.2f}", f"DM$_{{max}}$: {maxdm_str}", f"$\\Delta$F0: {df0_best_str}"],
-        [rf"{T0.isot[:10]}", f"Dec: {dec:.2f}", rf"$g_b$: {gal_b:.2f}", f"DM$_{{ne2025}}$: {ne2025_str}", f"F0$_{{best}}$: {f0_best_str}"],
-        [rf"PS $\sigma$: {sigma_str}", f"DM: {dm:.2f}", f"Beam: {beam_str}", f"DM$_{{ymw16}}$: {ymw16_str}",f"P0$_{{best}}$: {P0_best_str}"],
-        [rf"Fold $\sigma$: {SNR_val:.2f}", f"f0: {f0:.5f}", f"P0: {P0:.5f}", f"DM$_{{best}}$: {dm_best_str}" , f"F1: {f1_best_str}"],
+        [
+            rf"{psr}",
+            f"RA: {ra:.2f}",
+            rf"$g_l$: {gal_l:.2f}",
+            f"DM$_{{max}}$: {maxdm_str}",
+            f"$\\Delta$F0: {df0_best_str}",
+        ],
+        [
+            rf"{T0.isot[:10]}",
+            f"Dec: {dec:.2f}",
+            rf"$g_b$: {gal_b:.2f}",
+            f"DM$_{{ne2025}}$: {ne2025_str}",
+            f"F0$_{{best}}$: {f0_best_str}",
+        ],
+        [
+            rf"PS $\sigma$: {sigma_str}",
+            f"DM: {dm:.2f}",
+            f"Beam: {beam_str}",
+            f"DM$_{{ymw16}}$: {ymw16_str}",
+            f"P0$_{{best}}$: {P0_best_str}",
+        ],
+        [
+            rf"Fold $\sigma$: {SNR_val:.2f}",
+            f"f0: {f0:.5f}",
+            f"P0: {P0:.5f}",
+            f"DM$_{{best}}$: {dm_best_str}",
+            f"F1: {f1_best_str}",
+        ],
     ]
 
     cand_param_table = axtext.table(
-        cellText=cand_params_text, cellLoc="left", loc="top", edges="open",
-        bbox=[-0.1, 0.5, 1.1, 2]
+        cellText=cand_params_text,
+        cellLoc="left",
+        loc="top",
+        edges="open",
+        bbox=[-0.1, 0.5, 1.1, 2],
     )
     cand_param_table.auto_set_font_size(False)
     cand_param_table.set_fontsize(10)
     cand_param_table.auto_set_column_width(col=list(range(5)))
     foldsigma_cell = cand_param_table[(3, 0)]
-    foldsigma_cell.get_text().set_weight('bold')
+    foldsigma_cell.get_text().set_weight("bold")
 
     # Render known sources table
     if len(ks_df.values) > 0:
@@ -613,9 +722,7 @@ def plot_candidate_archive(
 
         # First create a temporary table to measure its height
         tmp_table = ax_kstext.table(
-            cellText=ks_df.values,
-            colLabels=ks_df.columns,
-            loc="center"
+            cellText=ks_df.values, colLabels=ks_df.columns, loc="center"
         )
         tmp_table.auto_set_font_size(False)
         tmp_table.set_fontsize(9)
@@ -636,8 +743,8 @@ def plot_candidate_archive(
             cellText=ks_df.values,
             colLabels=ks_df.columns,
             cellLoc="center",
-            loc=None,   # manually positioning!
-            bbox=[-0.1, 2.5 - table_height, 1.2, table_height]  # top aligned!
+            loc=None,  # manually positioning!
+            bbox=[-0.1, 2.5 - table_height, 1.2, table_height],  # top aligned!
         )
         ks_table.auto_set_font_size(False)
         ks_table.set_fontsize(9)
@@ -650,14 +757,16 @@ def plot_candidate_archive(
             if plot_bw:
                 # Greyscale mode: use text styling instead of colors
                 # Harmonic match: bold, Scraper: italic, Both: bold+italic
-                weight = 'bold' if is_harmonic_match else 'normal'
-                style = 'italic' if is_psr_scraper else 'normal'
+                weight = "bold" if is_harmonic_match else "normal"
+                style = "italic" if is_psr_scraper else "normal"
 
-                if weight == 'normal' and style == 'normal':
+                if weight == "normal" and style == "normal":
                     continue  # No special styling
 
                 for col_idx in range(len(ks_df.columns)):
-                    ks_table[(row_idx + 1, col_idx)].set_text_props(weight=weight, style=style)
+                    ks_table[(row_idx + 1, col_idx)].set_text_props(
+                        weight=weight, style=style
+                    )
             else:
                 # Color mode: purple if both, red if harmonic only, blue if scraper only
                 if is_harmonic_match and is_psr_scraper:
@@ -678,22 +787,25 @@ def plot_candidate_archive(
         y_below = bbox_ax.y0 - 0.03
 
         if plot_bw:
-            legend_text = (
-                "Nearby Sources. Bold: likely match  |  Italic: unpublished  |  Bold+Italic: both"
-            )
+            legend_text = "Nearby Sources. Bold: likely match  |  Italic: unpublished  |  Bold+Italic: both"
         else:
-            legend_text = (
-                "Nearby Sources. Red: likely match  |  Blue: unpublished  |  Purple: both"
-            )
+            legend_text = "Nearby Sources. Red: likely match  |  Blue: unpublished  |  Purple: both"
         if num_sources_not_displayed == 1:
-            legend_text += f"\n {num_sources_not_displayed} additional source not displayed"
+            legend_text += (
+                f"\n {num_sources_not_displayed} additional source not displayed"
+            )
         if num_sources_not_displayed > 1:
-            legend_text += f"\n {num_sources_not_displayed} additional sources not displayed"
+            legend_text += (
+                f"\n {num_sources_not_displayed} additional sources not displayed"
+            )
         ax_kstext.text(
-            0.5, y_below, legend_text,
-            ha='center', va='top',
+            0.5,
+            y_below,
+            legend_text,
+            ha="center",
+            va="top",
             fontsize=9,
-            transform=ax_kstext.transAxes
+            transform=ax_kstext.transAxes,
         )
 
     plotstring = f"cand_{f0:.02f}_{dm:.02f}_{T0.isot[:10]}.png"
@@ -701,8 +813,12 @@ def plot_candidate_archive(
         f"cand_{ra:.02f}_{dec:.02f}_{f0:.02f}_{dm:.02f}_{T0.isot[:10]}.png"
     )
 
-    plt.savefig(f'{coord_path}/{plotstring}', dpi=150, bbox_inches="tight",
-                pil_kwargs={'optimize': True})
+    plt.savefig(
+        f"{coord_path}/{plotstring}",
+        dpi=150,
+        bbox_inches="tight",
+        pil_kwargs={"optimize": True},
+    )
 
     img_path = f"{foldpath}/{T0.isot[:10]}-plots/"
     if not os.path.exists(img_path):
@@ -710,22 +826,21 @@ def plot_candidate_archive(
     else:
         print(f"Directory '{img_path}' already exists.")
     plot_fname = img_path + plotstring_radec
-    plt.savefig(plot_fname, dpi=150, bbox_inches="tight",
-                pil_kwargs={'optimize': True})
+    plt.savefig(plot_fname, dpi=150, bbox_inches="tight", pil_kwargs={"optimize": True})
     plt.close()
 
     # Save diagnostic panels to npz for semi-coherent search
     npz_fname = None
     if save_panels_npz and _npz:
-        _npz['profile'] = profile
-        _npz['mjd'] = float(T[0])
-        _npz['f0'] = float(f0)
-        _npz['dm'] = float(dm)
-        _npz['SN'] = float(SNR_val)
-        _npz['dm_best'] = float(dm_best) if dm_best is not None else float(dm)
-        _npz['f0_best'] = float(f0_best) if f0_best is not None else 0.0
-        _npz['f1_best'] = float(f1_best) if f1_best is not None else 0.0
-        npz_fname = os.path.splitext(fn)[0] + '.searchpanels.npz'
+        _npz["profile"] = profile
+        _npz["mjd"] = float(T[0])
+        _npz["f0"] = float(f0)
+        _npz["dm"] = float(dm)
+        _npz["SN"] = float(SNR_val)
+        _npz["dm_best"] = float(dm_best) if dm_best is not None else float(dm)
+        _npz["f0_best"] = float(f0_best) if f0_best is not None else 0.0
+        _npz["f1_best"] = float(f1_best) if f1_best is not None else 0.0
+        npz_fname = os.path.splitext(fn)[0] + ".searchpanels.npz"
         np.savez(npz_fname, **_npz)
         print(f"Saved panels to {npz_fname}")
 
