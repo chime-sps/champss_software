@@ -315,7 +315,7 @@ def _refine_orbits(SN_grid, SN_F0_MJD, f0_offsets, mjds, F_bins, phases, A_vals,
 # Plotting helpers (called from SemicoherentFoldSearch.plot)
 # ---------------------------------------------------------------------------
 
-def overlay_orbit(ax_2d, ax_top, orbit, f0_offsets, mjds, SN_F0_MJD):
+def overlay_orbit(ax_2d, ax_top, orbit, f0_offsets, mjds, SN_F0_MJD, show_points=False):
     """
     Overlay the best-fit orbit on the dF0 vs MJD 2D panel and add the
     orbit-summed S/N profile to the top marginal in tab:orange.
@@ -328,6 +328,8 @@ def overlay_orbit(ax_2d, ax_top, orbit, f0_offsets, mjds, SN_F0_MJD):
     f0_offsets  : ndarray (nF0,)
     mjds        : ndarray (ndays,)
     SN_F0_MJD  : ndarray (nF0, ndays)
+    show_points : bool – also mark, for every day, the F0 bin at which the orbit is evaluated
+                  (the nearest-bin look-up of the search)
     """
     F0_best    = orbit['F0_best']
     F_bin_best = orbit['F_bin_best']
@@ -341,6 +343,12 @@ def overlay_orbit(ax_2d, ax_top, orbit, f0_offsets, mjds, SN_F0_MJD):
     )
     ax_2d.plot(F_curve, mjd_dense,
                color='white', lw=0.8, ls=':', alpha=0.9, zorder=5)
+    if show_points:
+        dF0_ = f0_offsets[1] - f0_offsets[0]
+        F_days = F0_best + A_best * np.cos(2.0 * np.pi * (np.asarray(mjds) * F_bin_best - phase_best))
+        k = np.clip(np.rint((F_days - f0_offsets[0]) / dF0_).astype(int), 0, len(f0_offsets) - 1)
+        ax_2d.scatter(f0_offsets[k], mjds, s=28, facecolors='none', edgecolors='red',
+                      linewidths=1.0, zorder=6)
 
     # De-orbited top marginal: roll each day's S/N column by the predicted
     # orbital bin offset, then take the mean over days.  This collapses the
