@@ -91,11 +91,64 @@ def _orbital_sn_grid(SN_F0_MJD, f0_offsets, mjds_days, F_bins, phases, A_vals, F
     return grid
 
 
+@njit(parallel=True)
+def _orbital_sn_local(SN_F0_MJD, f0_offsets, mjds_days, Fb_loc, phases, A_loc, F0_loc):
+    """
+    Batched local grids for the refinement: start s has its own trial axes Fb_loc[s],
+    A_loc[s], F0_loc[s] (all starts share the phase axis). Parallel over (start, F_bin) so
+    that small local grids still use all cores. Returns the best S/N and its indices
+    (s, iF0, iFbin, iPhase, iA) per (start, F_bin) row, flattened to nS * nFb.
+    """
+    nF0_full, ndays = SN_F0_MJD.shape
+    nS, nFb = Fb_loc.shape
+    nA = A_loc.shape[1]
+    nF0 = F0_loc.shape[1]
+    nPhase = len(phases)
+    dF0 = f0_offsets[1] - f0_offsets[0]
+    F0min = f0_offsets[0]
+    two_pi = 2.0 * np.pi
+    best = np.full(nS * nFb, -np.inf)
+    arg = np.zeros((nS * nFb, 5), dtype=np.int64)
+    for row in prange(nS * nFb):
+        s = row // nFb
+        iFb = row % nFb
+        F_bin = Fb_loc[s, iFb]
+        if F_bin <= 0.0:
+            continue
+        for iPhase in range(nPhase):
+            phi = phases[iPhase]
+            cosv = np.empty(ndays)
+            for j in range(ndays):
+                cosv[j] = np.cos(two_pi * (mjds_days[j] * F_bin - phi))
+            for iA in range(nA):
+                A = A_loc[s, iA]
+                if A <= 0.0:
+                    continue
+                for iF0 in range(nF0):
+                    F0_base = F0_loc[s, iF0]
+                    total_sn = 0.0
+                    for j in range(ndays):
+                        k = int((F0_base + A * cosv[j] - F0min) / dF0 + 0.5)
+                        if k < 0:
+                            k = 0
+                        elif k >= nF0_full:
+                            k = nF0_full - 1
+                        total_sn += SN_F0_MJD[k, j]
+                    if total_sn > best[row]:
+                        best[row] = total_sn
+                        arg[row, 0] = s
+                        arg[row, 1] = iF0
+                        arg[row, 2] = iFb
+                        arg[row, 3] = iPhase
+                        arg[row, 4] = iA
+    return best, arg
+
+
 # ---------------------------------------------------------------------------
 # High-level search driver
 # ---------------------------------------------------------------------------
 
-def run_orbital_search(SN_F0_MJD, f0_offsets, mjds):
+def run_orbital_search(SN_F0_MJD, f0_offsets, mjds, n_refine=16, n_fbin_fine=61):
     """
     Build the orbital parameter grid and search it.
 
@@ -104,6 +157,9 @@ def run_orbital_search(SN_F0_MJD, f0_offsets, mjds):
     SN_F0_MJD : ndarray (nF0, ndays)
     f0_offsets : ndarray (nF0,)   – dF0 axis in Hz
     mjds       : ndarray (ndays,) – observation MJDs
+    n_refine   : int – number of separate coarse maxima (in F_bin) re-searched on a fine
+                 local grid (0 disables the refinement)
+    n_fbin_fine: int – F_bin points across +-1 coarse step in the refinement
 
     Returns
     -------
@@ -115,13 +171,15 @@ def run_orbital_search(SN_F0_MJD, f0_offsets, mjds):
           F_bins       – (nFbin,) trial orbital frequencies
           phases       – (nPhase,) trial phases
           A_vals       – (nA,)    trial amplitudes
-          best_sn      – float
+          best_sn      – float (after refinement)
+          coarse_sn    – float (best of the coarse grid)
           baseline_sn  – float (best incoherent sum)
           F0_best      – Hz  (best f0_offset)
           F_bin_best   – c/d
           phase_best   – [0, 1)
           A_best       – Hz
-          indices      – (iF0, iFbin, iPhase, iA)
+          indices      – (iF0, iFbin, iPhase, iA) of the coarse maximum
+        F0_best, F_bin_best, phase_best, A_best are the refined values.
     """
     T_total = float(mjds[-1] - mjds[0])  # days
     if T_total <= 0 or len(mjds) < 2:
@@ -176,10 +234,18 @@ def run_orbital_search(SN_F0_MJD, f0_offsets, mjds):
 
     # Incoherent baseline: best coherent sum at any constant F0 (full range)
     baseline_sn = float(np.max(np.sum(SN_F0_MJD, axis=1)))
-    best_sn     = float(SN_grid.max())
+    coarse_sn   = float(SN_grid.max())
 
     idx = np.unravel_index(int(np.argmax(SN_grid)), SN_grid.shape)
     iF0, iFbin, iPhase, iA = idx
+    best = (coarse_sn, float(f0_search[iF0]), float(F_bins[iFbin]),
+            float(phases[iPhase]), float(A_vals[iA]))
+
+    if n_refine > 0:
+        refined = _refine_orbits(SN_grid, SN_F0_MJD, f0_offsets, mjds, F_bins, phases,
+                                 A_vals, f0_search, dF_bin, n_refine, n_fbin_fine)
+        if refined[0] > best[0]:
+            best = refined
 
     return dict(
         SN_grid     = SN_grid,
@@ -187,14 +253,62 @@ def run_orbital_search(SN_F0_MJD, f0_offsets, mjds):
         phases      = phases,
         A_vals      = A_vals,
         f0_search   = f0_search,
-        best_sn     = best_sn,
+        best_sn     = best[0],
+        coarse_sn   = coarse_sn,
         baseline_sn = baseline_sn,
-        F0_best     = float(f0_search[iF0]),
-        F_bin_best  = float(F_bins[iFbin]),
-        phase_best  = float(phases[iPhase]),
-        A_best      = float(A_vals[iA]),
+        F0_best     = best[1],
+        F_bin_best  = best[2],
+        phase_best  = best[3],
+        A_best      = best[4],
         indices     = idx,
     )
+
+
+def _refine_orbits(SN_grid, SN_F0_MJD, f0_offsets, mjds, F_bins, phases, A_vals,
+                   f0_search, dF_bin, n_refine, n_fbin_fine):
+    """
+    Local fine search around the best coarse solutions.
+
+    The coarse F_bin step 1/(4 T) lets the predicted frequency drift by up to
+    ~pi A T dF_bin / 2 over the span (~10 mHz for A = 20 mHz, T = 36 d), so large-amplitude
+    orbits fall between grid points and are under-scored.  For the n_refine best separate
+    coarse maxima in F_bin (at least 3 coarse steps apart) re-search
+      F_bin  : +-1 coarse step, n_fbin_fine points
+      phase  : full [0, 1) at the coarse resolution (phase and F_bin are strongly
+               correlated because the phase is referenced to MJD 0)
+      A      : +-3 coarse steps in half steps
+      F0_base: +-6 F0 bins around the coarse centre
+    Each start costs ~1% of the coarse grid; returns (sn, F0_base, F_bin, phase, A) of the best refined orbit.
+    """
+    dF0 = float(f0_offsets[1] - f0_offsets[0])
+    dA = float(A_vals[1] - A_vals[0]) if len(A_vals) > 1 else float(A_vals[0])
+    fbin_prof = SN_grid.max(axis=(0, 2, 3))
+    starts = []
+    for i in np.argsort(fbin_prof)[::-1]:
+        if any(abs(int(i) - j) < 3 for j in starts):
+            continue
+        starts.append(int(i))
+        if len(starts) >= n_refine:
+            break
+
+    nS = len(starts)
+    Fb_loc = np.zeros((nS, n_fbin_fine))
+    A_loc = np.zeros((nS, 13))
+    F0_loc = np.zeros((nS, 13))
+    for s, iFbin in enumerate(starts):
+        sub = SN_grid[:, iFbin]
+        iF0, _, iA = np.unravel_index(int(np.argmax(sub)), sub.shape)
+        Fb_loc[s] = F_bins[iFbin] + dF_bin * np.linspace(-1.0, 1.0, n_fbin_fine)
+        A_loc[s] = A_vals[iA] + dA * np.arange(-3.0, 3.5, 0.5)
+        F0_loc[s] = f0_search[iF0] + dF0 * np.arange(-6, 7)
+    best, arg = _orbital_sn_local(np.ascontiguousarray(SN_F0_MJD, dtype=np.float64),
+                                  np.asarray(f0_offsets, dtype=np.float64),
+                                  np.asarray(mjds, dtype=np.float64), Fb_loc,
+                                  np.asarray(phases, dtype=np.float64), A_loc, F0_loc)
+    r = int(np.argmax(best))
+    s, iF0, iFb, iPh, iA = arg[r]
+    return (float(best[r]), float(F0_loc[s, iF0]), float(Fb_loc[s, iFb]),
+            float(phases[iPh]), float(A_loc[s, iA]))
 
 
 # ---------------------------------------------------------------------------
