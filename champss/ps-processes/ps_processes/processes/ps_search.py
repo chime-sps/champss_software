@@ -155,6 +155,8 @@ class PowerSpectraSearch:
     rednoise_config = attribute(
         validator=instance_of(dict), default=dict(b0=10, bmax=200)
     )
+    min_search_dm: float = attribute(default=0.0)
+    max_search_dm: float = attribute(default=np.inf)
 
     @num_harm.validator
     def _validate_num_harm(self, attribute, value):
@@ -506,29 +508,32 @@ class PowerSpectraSearch:
         if "skip_search" not in manual_candidates:
             pool = Pool(self.num_threads)
             # multiprocessing pool to run the search as a parallel process.
-            log.info(
-                f"Start searching {len(pspec.dms)} dm trials using"
-                f" {self.num_harm} harmonics."
-            )
             # Move spectra to shared memory if they are not already.
             # Alternatively the search_candidates function could be rewritten
             # to work with shared and non-shared memory
             pspec.move_to_shared_memory()
             if not self.mp_chunk_size:
                 self.mp_chunk_size = len(pspec.dms) // self.num_threads + 1
+            used_dm_window = (pspec.dms >= self.min_search_dm) & (
+                pspec.dms <= self.max_search_dm
+            )
+            used_dms = pspec.dms[used_dm_window]
+            dm_split = [
+                pspec.dms[i : i + self.mp_chunk_size]
+                for i in range(0, len(used_dms), self.mp_chunk_size)
+            ]
+            full_indices = np.arange(len(pspec.dms))[used_dm_window]
+            dm_indices = [
+                full_indices[i : i + self.mp_chunk_size]
+                for i in range(0, len(used_dms), self.mp_chunk_size)
+            ]
+            log.info(
+                f"Start searching {len(used_dms)} dm trials using"
+                f" {self.num_harm} harmonics."
+            )
             log.info(
                 f"Number of dm trials in single multi processing job: {self.mp_chunk_size}"
             )
-
-            dm_split = [
-                pspec.dms[i : i + self.mp_chunk_size]
-                for i in range(0, len(pspec.dms), self.mp_chunk_size)
-            ]
-            full_indices = np.arange(len(pspec.dms))
-            dm_indices = [
-                full_indices[i : i + self.mp_chunk_size]
-                for i in range(0, len(pspec.dms), self.mp_chunk_size)
-            ]
             detection_list = pool.starmap(
                 partial(
                     self.search_candidates,
