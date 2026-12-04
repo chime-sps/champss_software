@@ -3,6 +3,9 @@ CHIME_LAT = 49.3211  # degrees
 CHIME_LON = -119.6239  # degrees
 CHIME_ELEV = 545.0  # meters
 TELESCOPE_ROTATION_ANGLE = -0.071  # degrees
+# cfbm beam model: treat formed beams as achromatic (post X-engine upgrade).
+# Applied to every beam model built through sps_common.beam.get_beam_model().
+BEAM_MODEL_ACHROMATIC = True
 # Dispersion constant used by CHIME/FRB
 DM_CONSTANT = 1.0 / 2.41e-4
 # The frequency of the top part of the CHIME band

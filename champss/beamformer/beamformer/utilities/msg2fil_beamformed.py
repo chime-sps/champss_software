@@ -6,12 +6,13 @@ import sys
 import numpy as np
 import pytz
 from astropy.time import Time
-import cfbm as beam_model
 from iautils import cascade
 from iautils.conversion import chime_intensity, filterbank
 from sps_common.constants import FREQ_BOTTOM, FREQ_TOP, TSAMP, L1_NCHAN
 
-beammod = beam_model.current_model_class(beam_model.current_config)
+from sps_common.beam import get_beam_model
+
+beammod = get_beam_model()
 
 SCRUNCH_FACTORS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
 

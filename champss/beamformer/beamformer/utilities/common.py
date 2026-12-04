@@ -20,16 +20,10 @@ if importlib.util.find_spec("cfbm"):
 log = logging.getLogger(__name__)
 
 if "cfbm" in sys.modules:
-    config = beam_model.current_config
-    try:
-        beammod = beam_model.current_model_class(config)
-    except FileNotFoundError:
-        log.error("Missing files for beam model. Will try to load them.")
-        from cfbm.bm_data import get_data
+    from sps_common.beam import get_beam_model, get_beam_model_config
 
-        get_data.main()
-        beammod = beam_model.current_model_class(config)
-
+    config = get_beam_model_config()
+    beammod = get_beam_model()
     beam_transit = beam_model.config.chime
 
 _storage_path = constants.STORAGE_PATH

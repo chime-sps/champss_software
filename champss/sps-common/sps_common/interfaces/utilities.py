@@ -6,16 +6,9 @@ import numpy as np
 from scipy.special import chdtrc, chdtri, loggamma, ndtr, ndtri
 import sys
 
-import cfbm as beam_model
+from sps_common.beam import get_beam_model
 
-bm_config = beam_model.current_config
-try:
-    beammod = beam_model.current_model_class(bm_config)
-except FileNotFoundError:
-    from cfbm.bm_data import get_data
-
-    get_data.main()
-    beammod = beam_model.current_model_class(bm_config)
+beammod = get_beam_model()
 
 
 log = logging.getLogger(__name__)

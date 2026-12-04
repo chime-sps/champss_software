@@ -1,7 +1,6 @@
 # Deprecated functions moved here to free sps-common from spshuff dependency
 import sys
 
-import importlib
 from spshuff import l1_io
 from sps_common.filterbank import write_to_filterbank
 from astropy import units as u
@@ -9,10 +8,6 @@ from astropy.coordinates import SkyCoord
 from astropy.time import Time, TimeDelta
 from sps_common.constants import TSAMP
 import numpy as np
-
-# Conditional import for beam_model
-if importlib.util.find_spec("cfbm"):
-    import cfbm as beam_model
 
 
 def read_huff_msgpack(filename, channel_downsampling_factor=1):
@@ -195,8 +190,10 @@ def convert_intensity_to_filterbank(
         )
 
     # Get beam sky position. Position is computed taking the mid epoch of the exposure.
-    bm = beam_model.current_model_class(beam_model.current_config)
-    beam_pos = bm.get_beam_positions([beam], freqs=bm.config['clamp_freq'])
+    from sps_common.beam import get_beam_model
+
+    bm = get_beam_model()
+    beam_pos = bm.get_beam_positions([beam], freqs=bm.config["clamp_freq"])
     time_mid = (start_unix_time + end_unix_time) / 2
     beam_skypos = SkyCoord(
         *bm.get_equatorial_from_position(beam_pos[0, 0, 0], beam_pos[0, 0, 1], time_mid)
