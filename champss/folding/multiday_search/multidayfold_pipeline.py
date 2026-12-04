@@ -92,6 +92,21 @@ from sps_databases.db_api import get_followup_source
     type=str,
     help="Which Docker Image name to use.",
 )
+@click.option(
+    "--binary-vmax",
+    default=None,
+    type=float,
+    help=(
+        "Maximum orbital velocity in km/s for a velocity-based F0 search range after "
+        "folding (binary candidates). Default: +-2 phase wraps."
+    ),
+)
+@click.option(
+    "--f0-centre-offset",
+    default=0.0,
+    type=float,
+    help="Centre of the F0 search grid relative to the folding frequency (Hz); with --binary-vmax.",
+)
 def main(
     candpath,
     psr,
@@ -106,6 +121,8 @@ def main(
     use_workflow,
     workflow_buckets_name_prefix,
     docker_image_name,
+    binary_vmax,
+    f0_centre_offset,
 ):
     db = db_utils.connect(host=db_host, port=db_port, name=db_name)
     if psr != "":
@@ -135,6 +152,8 @@ def main(
         args += ["--start-date", start_date.strftime("%Y-%m-%d")]
     if overwrite_folding:
         args += ["--overwrite-folding"]
+    if binary_vmax:
+        args += ["--binary-vmax", str(binary_vmax), "--f0-centre-offset", str(f0_centre_offset)]
 
     if use_workflow:
         docker_service_name_prefix = "fold-multiday"

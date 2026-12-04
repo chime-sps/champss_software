@@ -365,7 +365,8 @@ class SemicoherentFoldSearch:
     # Public plot method
     # ------------------------------------------------------------------
 
-    def plot(self, output_dir=None, plot_bw=False, orbital_search=False):
+    def plot(self, output_dir=None, plot_bw=False, orbital_search=False,
+             show_orbit_points=False):
         """
         Create and save the semi-coherent diagnostic figure.
 
@@ -379,6 +380,8 @@ class SemicoherentFoldSearch:
         orbital_search : bool
             Run the circular-orbit grid search on the dF0 vs MJD panel.
             This is computationally expensive; disabled by default.
+        show_orbit_points : bool
+            Mark the per-day F0 bins at which the best orbit is evaluated.
 
         Returns
         -------
@@ -471,7 +474,8 @@ class SemicoherentFoldSearch:
         # Orbital overlay (only when search was run and an orbit was found)
         if orbit is not None:
             overlay_orbit(ax_f0_2d, ax_f0_top, orbit,
-                          self.f0_offsets, self.mjds, self.SN_F0_MJD)
+                          self.f0_offsets, self.mjds, self.SN_F0_MJD,
+                          show_points=show_orbit_points)
             add_corner_plot(fig, gs_corner, orbit)
 
         # Candidate panels (col 6 left empty as 1-grid horizontal gap)
@@ -565,7 +569,11 @@ class SemicoherentFoldSearch:
     help="Run the circular-orbit grid search on the dF0 vs MJD panel.  "
          "Computationally expensive; disabled by default.",
 )
-def main(npz_files, output_dir, plot_bw, orbital_search):
+@click.option(
+    "--show-orbit-points", is_flag=True,
+    help="Mark the per-day F0 bins at which the best orbit is evaluated.",
+)
+def main(npz_files, output_dir, plot_bw, orbital_search, show_orbit_points):
     """
     Semi-coherent fold panel search from N days of npz panel files.
 
@@ -574,7 +582,8 @@ def main(npz_files, output_dir, plot_bw, orbital_search):
     """
     search = SemicoherentFoldSearch(list(npz_files))
     plot_name = search.plot(output_dir=output_dir, plot_bw=plot_bw,
-                            orbital_search=orbital_search)
+                            orbital_search=orbital_search,
+                            show_orbit_points=show_orbit_points)
     print(f"Done: {plot_name}")
 
 

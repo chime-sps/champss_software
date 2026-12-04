@@ -105,6 +105,24 @@ from sps_pipeline.pipeline import default_datpath, load_config, apply_logging_co
     is_flag=True,
     help="Use exact RA/Dec coordinates without snapping to pointing map grid.",
 )
+@click.option(
+    "--binary-vmax",
+    default=None,
+    type=float,
+    help=(
+        "Maximum orbital velocity in km/s. If set, the F0 search after folding spans "
+        "+-F0*vmax/c (binary candidates) instead of +-2 phase wraps."
+    ),
+)
+@click.option(
+    "--f0-centre-offset",
+    default=0.0,
+    type=float,
+    help=(
+        "Centre of the F0 search grid relative to the folding frequency in Hz, e.g. the "
+        "centre of the Doppler range of a binary candidate. Only used with --binary-vmax."
+    ),
+)
 def main(
     date,
     foldvalues,
@@ -122,6 +140,8 @@ def main(
     filterbank_to_ram=True,
     fold_aliases=False,
     exact_coords=False,
+    binary_vmax=None,
+    f0_centre_offset=0.0,
 ):
     """
     Perform the main processing steps for folding a candidate.
@@ -151,6 +171,10 @@ def main(
         filterbank_to_ram (bool, optional): Use ramdisk for filterbank files.
         fold_aliases (bool, optional): Fold at multiple frequency aliases.
         exact_coords (bool, optional): Use exact coordinates without grid snapping.
+        binary_vmax (float, optional): Maximum orbital velocity (km/s) for a velocity-based
+            F0 search range after folding. Default None uses +-2 phase wraps.
+        f0_centre_offset (float, optional): Centre of the F0 search grid relative to the
+            folding frequency (Hz); only used with binary_vmax.
 
     Returns:
         tuple: A tuple containing fold_details dict, list of plot filenames, list of plot filenames.
@@ -353,9 +377,19 @@ def main(
             )
             plot_aliases(alias_results, output_path=alias_plot_path)
 
-    # Plot
+    # Plot (and F0 search; velocity-based range for binary candidates)
+    if binary_vmax:
+        f0search = {
+            "stack_binary_search": True,
+            "vmax": float(binary_vmax),
+            "f0_centre_offset": float(f0_centre_offset or 0.0),
+        }
+    else:
+        f0search = True
     SNprof, SN_arr, plot_fname, npz_file = folder.plot(
-        sigma=sigma, foldpath_plots=foldpath + "/plots/folded_candidate_plots/"
+        sigma=sigma,
+        foldpath_plots=foldpath + "/plots/folded_candidate_plots/",
+        f0search=f0search,
     )
 
     # Cleanup
