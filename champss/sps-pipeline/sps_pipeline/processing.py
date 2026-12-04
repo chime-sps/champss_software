@@ -3,6 +3,7 @@
 import datetime as dt
 import logging
 import os
+import shlex
 import sys
 import time
 import traceback
@@ -2208,8 +2209,10 @@ def start_processing_services(
             f" {run_pipeline} --run-multipointing {run_multipointing} --run-folding"
             f" {run_folding} --run-stacking {run_stacking} --datpath {datpath}"
             f" --run-classification {run_classification}"
-            f' --pipeline-arguments "{pipeline_arguments}"'
-            f' --pipeline-config-options "{pipeline_config_options}"'
+            # Quote the free-form strings: the service command is split with
+            # shlex, so unescaped quotes inside them would otherwise be removed.
+            f" --pipeline-arguments {shlex.quote(pipeline_arguments)}"
+            f" --pipeline-config-options {shlex.quote(pipeline_config_options)}"
             f" --run-stack-search {run_stack_search} --stack-name {stack_name}"
         ),
         "mode": docker.types.ServiceMode("replicated", replicas=1),
