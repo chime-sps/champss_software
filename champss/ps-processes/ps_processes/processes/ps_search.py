@@ -155,8 +155,8 @@ class PowerSpectraSearch:
     rednoise_config = attribute(
         validator=instance_of(dict), default=dict(b0=10, bmax=200)
     )
-    min_search_dm: float = attribute(default=0.0)
-    max_search_dm: float = attribute(default=np.inf)
+    min_search_dm: float = attribute(default=0.0, converter=float)
+    max_search_dm: float = attribute(default=np.inf, converter=float)
 
     @num_harm.validator
     def _validate_num_harm(self, attribute, value):
@@ -512,14 +512,16 @@ class PowerSpectraSearch:
             # Alternatively the search_candidates function could be rewritten
             # to work with shared and non-shared memory
             pspec.move_to_shared_memory()
-            if not self.mp_chunk_size:
-                self.mp_chunk_size = len(pspec.dms) // self.num_threads + 1
             used_dm_window = (pspec.dms >= self.min_search_dm) & (
                 pspec.dms <= self.max_search_dm
             )
             used_dms = pspec.dms[used_dm_window]
+            if len(used_dms) == 0:
+                log.warning(f"Trying to search through 0 DM trials due to min serch DM {self.min_search_dm} and to max search DM {self.max_search_dm}, while the power spectra are in the range {min(pspec.dms):.2f} - {max(pspec.dms):.2f}")
+            if not self.mp_chunk_size:
+                self.mp_chunk_size = len(used_dms) // self.num_threads + 1
             dm_split = [
-                pspec.dms[i : i + self.mp_chunk_size]
+                used_dms[i : i + self.mp_chunk_size]
                 for i in range(0, len(used_dms), self.mp_chunk_size)
             ]
             full_indices = np.arange(len(pspec.dms))[used_dm_window]
