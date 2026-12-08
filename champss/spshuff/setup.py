@@ -1,5 +1,3 @@
-from pybind11 import get_cmake_dir
-
 # Available at setup time due to pyproject.toml
 from pybind11.setup_helpers import Pybind11Extension
 from setuptools import find_packages, setup
@@ -44,7 +42,7 @@ setup(
         A huffman compression library for the CIRADA/CHIME Slow Pulsar Search (SPS).
         """,
     packages=find_packages(exclude=["docs", "tests"]),
-    install_requires=["numpy"],
+    install_requires=["numpy", "zstandard"],
     ext_modules=ext_modules,
     extras_require={"test": "pytest"},
     zip_safe=False,

@@ -11,8 +11,57 @@ from spshuff.huff_utils import (
 )
 
 THIS_VERSION = 6
-# Version 6 stores a per-chunk channel bitmap and leaves out fully masked channels
+# Version 6 stores a per-chunk channel bitmap, leaves out fully masked channels and
+# compresses the packed mask of the stored channels with zstd
 SUPPORTED_VERSIONS = (5, 6)
+
+# zstd level used when writing the mask (the same as the L1 writer)
+MASK_ZSTD_LEVEL = 3
+
+
+def _zstd():
+    """
+    The zstd module: compression.zstd (Python >= 3.14) or the zstandard package.
+
+    Imported only when a version 6 chunk is read or written, so that older files
+    can be read without either.
+    """
+    try:
+        from compression import zstd
+
+        return zstd.compress, zstd.decompress
+    except ImportError:
+        pass
+    try:
+        import zstandard
+    except ImportError as e:
+        raise ImportError(
+            "Reading or writing L1 files of format version 6 needs zstd support:"
+            " pip install zstandard (or use Python >= 3.14)"
+        ) from e
+
+    def compress(data, level):
+        return zstandard.ZstdCompressor(level=level).compress(data)
+
+    def decompress(data):
+        return zstandard.ZstdDecompressor().decompress(data)
+
+    return compress, decompress
+
+
+def compress_mask(packed):
+    """Compress packed mask bytes into one zstd frame (as uint8 array)."""
+    compress, _ = _zstd()
+    return np.frombuffer(compress(packed.tobytes(), MASK_ZSTD_LEVEL), dtype=np.uint8)
+
+
+def decompress_mask(frame, nbytes):
+    """Decompress one zstd frame of packed mask bytes; checks the expected size."""
+    _, decompress = _zstd()
+    out = np.frombuffer(decompress(frame.tobytes()), dtype=np.uint8)
+    if out.size != nbytes:
+        raise ValueError(f"zstd mask is {out.size} bytes, expected {nbytes}")
+    return out
 
 
 file_dt = np.dtype(
@@ -353,7 +402,13 @@ class Chunk:
         variance = np.zeros(nfreq, dtype=summary_dtype)
         means[keep] = np.fromfile(f, count=nkeep, dtype=summary_dtype)
         variance[keep] = np.fromfile(f, count=nkeep, dtype=summary_dtype)
-        bad_mask_tight = np.fromfile(f, count=nkeep * ntime // 8, dtype=np.uint8)
+        if version >= 6:
+            # int64 length in bytes, then the zstd frame of the packed mask
+            mask_len = int(np.fromfile(f, count=1, dtype=np.int64)[0])
+            mask_frame = np.fromfile(f, count=mask_len, dtype=np.uint8)
+            bad_mask_tight = decompress_mask(mask_frame, nkeep * ntime // 8)
+        else:
+            bad_mask_tight = np.fromfile(f, count=nkeep * ntime // 8, dtype=np.uint8)
 
         # make the bool bad mask from the tight packed bad mask
         bad_mask = np.zeros((nfreq, ntime), dtype=np.uint8)
@@ -395,7 +450,9 @@ class Chunk:
         pack_mask(keep).tofile(f)
         self.means[keep].tofile(f)
         self.variance[keep].tofile(f)
-        pack_mask(self.bad_mask[keep]).tofile(f)  # consider compression
+        mask_frame = compress_mask(pack_mask(self.bad_mask[keep]))
+        np.array([mask_frame.size], dtype=np.int64).tofile(f)
+        mask_frame.tofile(f)
 
         nfreq, ntime = self.shape
         data_enc = encode(np.ascontiguousarray(self.data[keep]).reshape(-1))
