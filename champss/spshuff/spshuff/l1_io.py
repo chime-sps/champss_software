@@ -631,6 +631,11 @@ class IntensityFile:
         if set_end_time:
             self.fh.set_end()
 
+        # Chunk.to_file always writes the current format, so the header must say so
+        # (a file read from an older version would otherwise keep its old version number)
+        self.fh.file_header["version"] = THIS_VERSION
+        self.fh.version = THIS_VERSION
+
         file.seek(0)
         self.fh.to_file(file)
         for chunk in self.chunks:
