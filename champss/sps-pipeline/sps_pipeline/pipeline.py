@@ -268,6 +268,11 @@ def dbexcepthook(type, value, tb):
     help="Scale injection so that input sigma should be detected sigma.",
 )
 @click.option(
+    "--orbit-file",
+    default=None,
+    help="JSON file containing 5 Keplerian parameters for injection.",
+)
+@click.option(
     "--datpath",
     default=default_datpath,
     type=str,
@@ -324,6 +329,7 @@ def main(
     injection_idx,
     only_injections,
     scale_injections,
+    orbit_file,
     datpath,
     config_options,
     manual_candidates,
@@ -646,6 +652,7 @@ def main(
                         injection_idx,
                         only_injections,
                         scale_injections,
+                        orbit_file,
                         obs_folder,
                         prefix,
                         manual_candidates=manual_candidates,
@@ -888,6 +895,11 @@ def main(
     help="Scale injection so that input sigma should be detected sigma.",
 )
 @click.option(
+    "--orbit-file",
+    default=None,
+    help="JSON file containing 5 Keplerian parameters for injection.",
+)
+@click.option(
     "--config-file",
     default="sps_config.yml",
     type=str,
@@ -934,6 +946,7 @@ def stack_and_search(
     injection_idx,
     only_injections,
     scale_injections,
+    orbit_file,
     config_file,
     config_options,
     manual_candidates,
@@ -1024,6 +1037,7 @@ def stack_and_search(
             injection_idx,
             only_injections,
             scale_injections,
+            orbit_file = orbit_file,
             file=file,
             manual_candidates=manual_candidates,
         )
@@ -1062,6 +1076,7 @@ def stack_and_search(
             injection_idx,
             only_injections,
             scale_injections,
+            orbit_file,
             manual_candidates=manual_candidates,
         )
         if to_search:

@@ -149,12 +149,6 @@ class PowerSpectraSearch:
     full_harm_bins_raw = attribute(default=None)
     update_db = attribute(default=True, validator=instance_of(bool))
     max_search_frequency: float = attribute(default=np.inf)
-    run_rednoise: bool = attribute(default=False)
-    run_rednoise_reweight: bool = attribute(default=False)
-    run_rednoise_reweight_threshold: float = attribute(default=0.95)
-    rednoise_config = attribute(
-        validator=instance_of(dict), default=dict(b0=10, bmax=200)
-    )
 
     @num_harm.validator
     def _validate_num_harm(self, attribute, value):
@@ -174,6 +168,7 @@ class PowerSpectraSearch:
         injection_indices=[],
         only_injections=False,
         scale_injections=False,
+        orbit_file=None,
         manual_candidates=[],
     ):
         """
@@ -214,17 +209,6 @@ class PowerSpectraSearch:
         # Spawn multiprocessing method does not work nicely with shared arrays
         set_start_method("forkserver", force=True)
 
-        if self.run_rednoise:
-            if self.run_rednoise_reweight:
-                log.info(
-                    f"Reweighting power spectra, while filtering out all bins below threshold {self.run_rednoise_reweight_threshold}"
-                )
-                pspec.make_same_weight(min_weight=self.run_rednoise_reweight_threshold)
-            log.info("Running rednoise normalisation on the power spectra")
-            pspec.remove_rednoise(
-                rn_dict=self.rednoise_config, nthreads=self.num_threads
-            )
-
         ps_length = len(pspec.freq_labels)
         ps_length_search = ((len(pspec.freq_labels)) // self.num_harm) * self.num_harm
         all_harmonic_vals = np.array([1, 2, 4, 8, 16, 32])
@@ -260,6 +244,7 @@ class PowerSpectraSearch:
                 nsum_per_harmonic_raw = all_harmonic_vals * pspec.num_days
 
         if injection_path is not None:
+
             injection_dicts = []
             if "random" in injection_path:
                 if injection_path == "random":
@@ -272,6 +257,7 @@ class PowerSpectraSearch:
                         pspec,
                         self.full_harm_bins,
                         scale_injections=scale_injections,
+                        orbit_file=orbit_file, # currently this applies the same orbit to all N injections
                     )
                     injection_dicts.append(injection_dict)
             elif "single" in injection_path:
@@ -294,6 +280,7 @@ class PowerSpectraSearch:
                     self.full_harm_bins,
                     injection_dict,
                     scale_injections=scale_injections,
+                    orbit_file=orbit_file,
                 )
                 injection_dicts.append(injection_dict)
             else:
@@ -317,7 +304,7 @@ class PowerSpectraSearch:
                         with open(injection_path) as file:
                             injection_list = yaml.safe_load(file)
                         injection_df = pd.DataFrame(injection_list)
-                    except Exception:
+                    except:
                         injection_df = pd.read_pickle(injection_path)
                     if len(injection_indices) == 0:
                         injection_indices = np.arange(len(injection_df))
@@ -339,6 +326,7 @@ class PowerSpectraSearch:
                         self.full_harm_bins,
                         injection_dict,
                         scale_injections=scale_injections,
+                        orbit_file=orbit_file, #this is extremely clunky rn, need to change
                     )
                     injection_dicts.append(injection_dict)
             for injection_index, injection_dict in enumerate(injection_dicts):
@@ -704,11 +692,6 @@ class PowerSpectraSearch:
             man_cand_detections_array = np.array(
                 man_cand_detections, dtype=detection_dtype
             )
-            if len(man_cand_detections_array) == 0:
-                log.warning(
-                    f"No detections found for manual candidate {manual_cand[0]} at freq={manual_cand[1]} and DM={manual_cand[2]}. Frequency may be too high."
-                )
-                continue
             man_cand_cluster = Cluster.from_raw_detections(man_cand_detections_array)
             clusters[current_label] = man_cand_cluster
             summary[current_label] = dict(

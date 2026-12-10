@@ -10,11 +10,14 @@ import numpy as np
 import scipy.stats as stats
 from scipy.fft import rfft
 from scipy.signal import correlate
-from scipy.special import chdtri
-from scipy.special import erf
+from scipy.special import chdtri, erf
+from scipy.optimize import curve_fit
+from astropy import time, coordinates as coord, units as u
 
 from sps_common.constants import DM_CONSTANT, FREQ_BOTTOM, FREQ_TOP, TSAMP
 from sps_common.interfaces.utilities import sigma_sum_powers
+from sps_databases import db_utils
+from beamformer.utilities.common import find_closest_pointing
 
 from pygdsm import HaslamSkyModel
 from astropy.coordinates import SkyCoord
@@ -29,18 +32,16 @@ kernels = np.load(os.path.dirname(__file__) + "/kernels.npz")
 # parameters of the system:
 GAIN = 1.16e-3  # K mJy^-1
 TSYS = 50  # K
-BETA = 1.15  # andrade et al 2025
+BETA = 1.15 #andrade et al 2025
 
 # dispersion constant in ms
-KAPPA = 8.3e6  # ms
+KAPPA = 8.3e6 #ms
 # pointing map switchover:
 V2_START = datetime(2026, 2, 27, tzinfo=timezone.utc)
-
 
 def gaussian(mu, sig):
     x = np.linspace(0, 1, 1024)
     return np.exp(-0.5 * ((x - mu) / sig) ** 2) / (sig * np.sqrt(2 * np.pi))
-
 
 def dm_distribution(x, mu, sig, l):
     gauss = l * np.exp(l * (2 * mu + l * sig**2 - 2 * x) / 2) / 2
@@ -50,27 +51,27 @@ def dm_distribution(x, mu, sig, l):
 
     return gauss * tail / np.sum(gauss * tail)
 
-
 @lru_cache(maxsize=None)
 def _haslam_map_600MHz():
-    """Cache skymap generation for repeated use."""
+
+    """ Cache skymap generation for repeated use."""
 
     haslam = HaslamSkyModel(freq_unit="MHz", spectral_index=-2.6)
     return haslam.generate(600), haslam.nside
 
-
 def _radec_to_xyz(ra_deg, dec_deg):
-    """This function converts ra/dec in degrees to a cartesian vector"""
+    
+    """ This function converts ra/dec in degrees to a cartesian vector """
 
     ra, dec = np.radians(ra_deg), np.radians(dec_deg)
     cos_dec = np.cos(dec)
     return np.stack([cos_dec * np.cos(ra), cos_dec * np.sin(ra), np.sin(dec)], axis=-1)
 
-
 @lru_cache(maxsize=None)
 def _load_pointing_file(file_name):
-    """This function loads the pointing map ONCE and caches it."""
-
+    
+    """ This function loads the pointing map ONCE and caches it."""
+    
     resource = files("beamformer") / "data" / file_name
     with resource.open("r") as f:
         pointings = json.load(f)
@@ -80,24 +81,24 @@ def _load_pointing_file(file_name):
 
 
 def load_pointing_map(date):
-    """We switched pointing maps on Feb 27th, 2026..."""
+    
+    """ We switched pointing maps on Feb 27th, 2026... """
 
     if date >= V2_START:
         file_name = "pointings_map_v2-0.json"
     else:
         file_name = "pointings_map_v1-3.json"
-
+    
     return _load_pointing_file(file_name)
 
-
 def get_nchan(ra, dec, date):
-    """Match a pointing with its nearest neighbor in vector space."""
+
+    """ Match a pointing with its nearest neighbor in vector space. """
 
     pointings, xyz = load_pointing_map(date)
     idx = np.argmax(xyz @ _radec_to_xyz(ra, dec))
-
+    
     return pointings[idx]["nchans"]
-
 
 def generate_injection(pspec, f_nyquist=508):
     """
@@ -176,6 +177,63 @@ def x_to_chi2(x, df):
         # normalize to CHAMPSS power spectrum by dividing by 2
         return chi2 / 2
 
+def solve_kepler(M, e, tol=1e-12, max_iter=50):
+    """Solve Kepler's equation M = E - e*sin(E) via Newton-Raphson"""
+    E = M.copy()
+    for _ in range(max_iter):
+        dE = (M - E + e * np.sin(E)) / (1 - e * np.cos(E))
+        E += dE
+        if np.max(np.abs(dE)) < tol:
+            break
+    return E
+
+def spin_evolution_BT(t, nu_0, A1, PB, T0, e, omega):
+    """
+    Spin frequency evolution using BT model (Blandford & Teukolsky 1976)
+    Valid for arbitrary eccentricity, unlike ELL1.
+
+    Parameters:
+    -----------
+    t : array
+        Times (MJD)
+    nu_0 : float
+        Intrinsic spin frequency (Hz)
+    A1 : float
+        Projected semi-major axis (light-seconds)
+    PB : float
+        Orbital period (days)
+    T0 : float
+        Time of periastron passage (MJD)  <-- replaces TASC
+    e : float
+        Orbital eccentricity
+    omega : float
+        Argument of periastron (radians)  <-- replaces eps1/eps2
+
+    Returns:
+    --------
+    nu : array
+        Observed spin frequency (Hz)
+    """
+    # Convert PB to seconds
+    PB_sec = PB * 86400.0
+
+    # Mean anomaly (t and T0 both in MJD/days, ratio is dimensionless)
+    M = 2 * np.pi * (t - T0) / PB
+
+    # Eccentric anomaly via Newton-Raphson
+    E = solve_kepler(M, e)
+
+    # Rate of change of Roemer delay (= v_r/c, positive = pulsar moving away)
+    # dΔ_R/dt = (A1 * 2π/PB_sec) / (1 - e·cosE) * (-sinω·sinE + √(1-e²)·cosω·cosE)
+    sqrt_1me2 = np.sqrt(1 - e**2)
+    d_delta_R_dt = (
+        A1 * (2 * np.pi / PB_sec) / (1 - e * np.cos(E))
+        * (-np.sin(omega) * np.sin(E) + sqrt_1me2 * np.cos(omega) * np.cos(E))
+    )
+
+    # Doppler shift: receding (d_delta_R_dt > 0) → redshift → frequency decreases
+    nu_obs = nu_0 * (1 - d_delta_R_dt)
+    return nu_obs
 
 class Injection:
     """This class allows pulse injection."""
@@ -191,6 +249,7 @@ class Injection:
         flux=None,
         sigma=None,
         TPA_idx=None,
+        orbit_params = None,
     ):
         self.pspec = pspec_obj.power_spectra
         self.ndays = pspec_obj.num_days
@@ -201,12 +260,12 @@ class Injection:
         self.true_dm = DM
         self.trial_dms = self.pspec_obj.dms
         self.true_dm_trial = np.argmin(np.abs(self.trial_dms - self.true_dm))
-
+        
         if not TPA_idx:
             self.phase_prof = np.array(profile)
         else:
             self.phase_prof = TPA_profiles[str(TPA_idx)]
-
+        
         self.TPA_idx = TPA_idx
         self.sigma = sigma
         self.flux = flux
@@ -216,13 +275,17 @@ class Injection:
         self.use_rfi_information = True
         self.W = self.get_fwhm()
         self.Tsky = self.get_tsky()
+        self.orbit_params = orbit_params
+
+
         if flux is not None:
             self.use_sigma = False
         else:
             self.use_sigma = True
 
     def get_tsky(self):
-        """Uses a cached Haslam map to estimate tsky."""
+
+        """ Uses a cached Haslam map to estimate tsky."""
         sky_map, nside = _haslam_map_600MHz()
         ra = self.pspec_obj.ra  # degrees
         dec = self.pspec_obj.dec  # degrees
@@ -256,45 +319,44 @@ class Injection:
         deltaDM = 1 / (1.0 / FREQ_BOTTOM**2 - 1.0 / FREQ_TOP**2) / self.f / DM_CONSTANT
         return deltaDM
 
-    def smear_fft(self, scaled_fft):
-        # ---------------------
-        # intrachannel smearing
-        # ---------------------
 
-        start_date = self.pspec_obj.datetimes[0]
-        if self.pspec_obj.nchan is not None:
-            nchan = self.pspec_obj.nchan
-        else:
-            nchan = get_nchan(
+
+    def smear_fft(self, scaled_fft):
+        
+
+        #---------------------
+        # intrachannel smearing
+        #---------------------
+
+        start_date = self.pspec_obj.datetimes[0] 
+        nchan = get_nchan(
                 ra=self.pspec_obj.ra,
                 dec=self.pspec_obj.dec,
                 date=self.pspec_obj.datetimes[0],
-            )
+                )
         dnu = (FREQ_TOP - FREQ_BOTTOM) / nchan
-        nu_0 = 500  # MHz, approx
-        dt_chan = KAPPA * self.true_dm * dnu / nu_0**3  # in ms
-        dt_chan /= 1e3  # in s
+        nu_0 = 500 #MHz, approx
+        dt_chan = KAPPA * self.true_dm * dnu / nu_0**3 # in ms
+        dt_chan /= 1e3 #in s
 
         log.info(f"Intrachannel smearing is about {dt_chan} s.")
 
-        # ---------------------
+        #---------------------
         # incorrect dedispersion
-        # ---------------------
-
+        #---------------------
+        
         dm_offset = np.abs(self.true_dm - self.trial_dms[self.true_dm_trial])
-        log.info(f"DM offset is {dm_offset} pcc.")
-        dt_dedisp = (
-            DM_CONSTANT * dm_offset * (1 / FREQ_BOTTOM**2 - 1 / FREQ_TOP**2)
-        )  # in s
-
+        log.info(f'DM offset is {dm_offset} pcc.')
+        dt_dedisp = DM_CONSTANT * dm_offset * (1 / FREQ_BOTTOM**2 - 1 / FREQ_TOP**2) #in s
+        
         log.info(f"Smearing from incorrect dedispersion is about {dt_dedisp} s.")
 
-        # ---------------------
+        #---------------------
         # create smearing kernel
-        # ---------------------
+        #---------------------
 
-        # see paper for explanation of the 1.25 factor!
-        t_eff = np.sqrt(1.25 * TSAMP**2 + dt_chan**2 + dt_dedisp**2)
+        #see paper for explanation of the 1.25 factor!
+        t_eff = np.sqrt(1.25*TSAMP**2 + dt_chan**2 + dt_dedisp**2)
         log.info(f"The effective time resolution is t_eff = {t_eff} s.")
 
         fwhm = t_eff * self.f  # get the FWHM in units of the pulse period
@@ -387,7 +449,7 @@ class Injection:
         )
         prof = self.phase_prof
         prof *= signal / np.mean(prof)
-        prof_fft = rfft(prof)[1:]
+        prof_fft = rfft(prof)[1:] 
         phases = np.angle(prof_fft)
         prof_fft *= np.sqrt(self.ndays)
 
@@ -448,7 +510,7 @@ class Injection:
 
         return dispersed_prof_fft, target_dm_idx
 
-    def scalloping(self, prof_fft, df, N=4):
+    def scalloping(self, prof_fft, df, N=4, f_to_use = None):
         """
         This function calculates the array of frequency-domain harmonics for a given
         pulse profile.
@@ -464,29 +526,66 @@ class Injection:
                 harmonics (ndarray) : Fourier-transformed harmonics of the profile convolved with
                                         [cycles] number of Delta functions
         """
+        f_to_use = self.f if f_to_use == None else f_to_use
+
         n_harm = len(prof_fft)
         # Because of the rapid drop-off of the sinc function, adding further interpolation bins gives a negligible increase
         # in power fidelity. Hence the default is 4.
-        harmonics = np.zeros(N * n_harm)
-        bins = np.zeros(N * n_harm).astype(int)
+        n_bins = len(self.pspec_obj.freq_labels)
 
-        # now evaluate sinc-modified power at each of the first n_harm harmonics
-        for i in range(n_harm):
-            f_harm = (i + 1) * self.f
-            bin_true = f_harm / df
-            bin_below = np.floor(bin_true + 1e-8)
-            bin_above = bin_below + 1
+        offsets = np.arange(-(N // 2) + 1, N // 2 + 1)
 
-            # use 2 bins on either side
-            current_bins = np.array(
-                [bin_below - 1, bin_below, bin_above, bin_above + 1]
-            )
-            bins[i * N : (i + 1) * N] = current_bins
-            amplitude = prof_fft[i] * np.sinc(bin_true - current_bins)
-            harmonics[i * N : (i + 1) * N] = np.abs(amplitude) ** 2
+        bin_true = np.arange(1, n_harm + 1) * f_to_use / df
+        bin_below = np.floor(bin_true + 1e-8).astype(int)
+        all_bins = bin_below[:, None] + offsets[None, :]
+        amplitude = prof_fft[:, None] * np.sinc(bin_true[:, None] - all_bins)
+        all_powers = np.abs(amplitude) ** 2
+
+        valid = (all_bins >= 1) & (all_bins < n_bins)
+        bins, inverse = np.unique(all_bins[valid], return_inverse=True)
+        harmonics = np.zeros(len(bins))
+        np.add.at(harmonics, inverse, all_powers[valid])
 
         return bins, harmonics
 
+    def add_slow_orbit(self, prof_fft, df, N=4):
+        """
+        This function injects a binary pulsar under the approximation that the frequency across a single
+        observation is constant.
+        """
+
+        chime = coord.EarthLocation.of_site('CHIME')
+        psr = coord.SkyCoord(self.pspec_obj.ra, self.pspec_obj.dec, unit = u.deg, frame = 'icrs')
+
+        all_bins, all_harms = [], []
+
+        for i in range(self.ndays):
+            topo_time = time.Time(self.pspec_obj.datetimes[i], scale = 'utc', location = chime) # fix this formatting...
+            ltt_bary = topo_time.light_travel_time(psr)
+            bary_time = topo_time.tdb + ltt_bary     
+
+            # power spectrum is already barycentred by the time we get to injections
+            f_obs = spin_evolution_BT(bary_time.mjd,
+                                      self.f,
+                                      self.orbit_params['A1'],
+                                      self.orbit_params['PB'],
+                                      self.orbit_params['T0'],
+                                      self.orbit_params['e'],
+                                      self.orbit_params['omega'])
+            
+            b, h = self.scalloping(prof_fft, df, N=N, f_to_use=f_obs)
+            all_bins.append(np.ravel(b))
+            all_harms.append(np.ravel(h) / self.ndays)
+
+        all_bins = np.concatenate(all_bins).astype(np.int64)
+        all_harms = np.concatenate(all_harms)
+
+        bins, inv = np.unique(all_bins, return_inverse=True)
+        harmonics = np.bincount(inv, weights=all_harms, minlength=len(bins))
+
+        return bins, harmonics
+
+ 
     def get_rednoise_normalisation(self, inj_bins, inj_dms):
         """
         This function retrieves the rednoise information from the power spectrum and
@@ -507,8 +606,7 @@ class Injection:
 
         for day in range(self.pspec_obj.num_days):
             day_medians = (
-                rn_medians[day]
-                / np.nanmin(rn_medians[day, :, 5:], axis=1)[:, np.newaxis]
+                rn_medians[day] / np.nanmin(rn_medians[day,:,5:], axis=1)[:, np.newaxis]
             )
             day_scales = rn_scales[day]
 
@@ -518,10 +616,10 @@ class Injection:
             mid_bins = ((scale_sum[1:] + scale_sum[:-1]) / 2).astype("int")
             for i, inj_dm in enumerate(inj_dms):
                 rn_interpolated = np.interp(inj_bins, mid_bins, day_medians[inj_dm])
-                harmonic_sum[i] += 1 / rn_interpolated
-
+                harmonic_sum[i] += 1/rn_interpolated
+                
         nan_mask = np.isnan(harmonic_sum)
-        harmonic_sum[nan_mask] = 0.0
+        harmonic_sum[nan_mask] = 0.
         # take mean across days
         harmonic_sum /= self.pspec_obj.num_days
 
@@ -532,54 +630,58 @@ class Injection:
         This function predicts the sigma of an injection and scales it to a specific
         value if wanted.
 
-        Inputs:
-        _______
         Returns:
         ________
                 harms (ndarray) : (Potentially rescaled) Fourier-transformed harmonics
-                bins (ndarray) : frequency bins of the injection
-                dm_indices (ndarray) : dm bins of the injection
-                used_nharm (int) : Number of harmonics that will be injected
+                best_nharm (int) : number of summed harmonics giving the highest sigma
+                best_sigma (float) : highest sigma
+                rescale_factor (float) : factor applied to harms
         """
+        freqs = self.pspec_obj.freq_labels
+        df = freqs[1] - freqs[0]
+        n_bins = len(freqs)
 
-        # estimate sigma
         true_dm_injection_index = self.true_dm_trial - dm_indices[0]
-        bins_reshaped = bins.reshape(used_nharm, -1)
+        bin_power = dict(zip(bins.tolist(), harms[true_dm_injection_index].tolist()))
+
         allowed_harmonics = np.array([1, 2, 4, 8, 16, 32])
-        used_search_harmonics = allowed_harmonics[
-            allowed_harmonics * self.f <= self.pspec_obj.freq_labels[-1]
-        ]
+        used_search_harmonics = allowed_harmonics[allowed_harmonics * self.f <= freqs[-1]]
+
         all_summed_powers = []
         all_summed_powers_no_bg = []
         all_nsums = []
         all_nharms = []
         for search_harmonic in used_search_harmonics:
-            used_injection_harmonic = min(search_harmonic, used_nharm)
-            last_bins = bins_reshaped[used_injection_harmonic - 1, :]
-            for bin in last_bins:
-                bins_in_sum = self.full_harm_bins[:used_injection_harmonic, bin]
-                _, _, bin_indices = np.intersect1d(
-                    bins_in_sum, bins, return_indices=True
-                )
-                summed_power = harms[true_dm_injection_index, bin_indices].sum()
+            top_bin_below = int(np.floor(search_harmonic * self.f / df + 1e-8))
+            for top_bin in top_bin_below + np.array([-1, 0, 1, 2]):
+                if top_bin < 1 or top_bin >= n_bins:
+                    continue
+                bins_in_sum = np.round(
+                    top_bin * np.arange(1, search_harmonic + 1) / search_harmonic
+                ).astype(int)
+                summed_power = sum(bin_power.get(b, 0.0) for b in bins_in_sum)
+                n_not_injected = sum(b not in bin_power for b in bins_in_sum)
                 nsum = search_harmonic * self.ndays
-                # If search nharm is higher than injected nharm
-                # Or are there other reasons?
-                if search_harmonic > len(bin_indices):
-                    bin_difference = len(bins_in_sum) - len(bin_indices)
-                    summed_power += bin_difference * self.ndays
-                # Add background
+
                 all_summed_powers_no_bg.append(summed_power)
                 if add_expected_mean:
                     summed_power += nsum
+                else:
+                    summed_power += n_not_injected * self.ndays
                 all_summed_powers.append(summed_power)
                 all_nsums.append(nsum)
                 all_nharms.append(search_harmonic)
+
+        if len(all_summed_powers) == 0:
+            return harms, 0, np.nan, 1
+
         all_summed_powers = np.array(all_summed_powers)
         all_summed_powers_no_bg = np.array(all_summed_powers_no_bg)
         all_nsums = np.array(all_nsums)
         all_nharms = np.array(all_nharms)
         possible_sigmas = sigma_sum_powers(all_summed_powers, all_nsums)
+        if np.all(np.isnan(possible_sigmas)):
+            return harms, 0, np.nan, 1
         best_sigma_trial = np.nanargmax(possible_sigmas)
         best_nharm = all_nharms[best_sigma_trial]
         best_sigma = possible_sigmas[best_sigma_trial]
@@ -660,9 +762,14 @@ class Injection:
         harms = []
 
         for i in range(len(dispersed_prof_fft)):
-            bins, harm = self.scalloping(dispersed_prof_fft[i], df)
+            
+            if self.orbit_params is None:
+                bins, harm = self.scalloping(dispersed_prof_fft[i], df)
+            else:
+                bins, harm = self.add_slow_orbit(dispersed_prof_fft[i], df)
+            
             harms.append(harm)
-        # note that harms are POWERS, not amplitudes
+            # note that harms are POWERS, not amplitudes
 
         harms = np.asarray(harms)
         harms *= self.get_rednoise_normalisation(
@@ -717,6 +824,7 @@ class Injection:
             "injected_nharm": n_harm,
             "FWHM": self.W * self.f,  # in phase,
             "TPA_idx": self.TPA_idx,
+            "orbit_params": self.orbit_params,
         }
 
         return output_dict
@@ -729,6 +837,7 @@ def main(
     remove_spectra=False,
     scale_injections=False,
     only_predict=False,
+    orbit_file=None,
 ):
     """
     This function runs the injection.
@@ -744,7 +853,7 @@ def main(
                                             detected sigma should be
                                             the same as the input sigma. Default: False
             only_predict (bool)             : Only predict the inection without changing the spectrum.
-
+            orbit_file (str)                : path to a json file containing the 5 Keplerian orbit parameters
     Returns:
     --------
             injection_profiles (list(dict)) : List containing dict describing the injection.
@@ -752,21 +861,28 @@ def main(
     if injection_dict == "random":
         injection_dict = generate_injection(pspec)
 
-    # else:
-    #     injection_dict['TPA_idx'] = None
-
     if remove_spectra:
         log.info("Replacing spectra with expected mean value.")
         pspec.power_spectra[:] = pspec.num_days
         pspec.bad_freq_indices = [[]]
+    
+    if orbit_file is not None:
 
+        log.info('Injecting a binary orbit.')
+        with open(orbit_file, 'r', encoding='utf-8') as file:
+            orbit_params = json.load(file)
+
+    else:
+        orbit_params = None
+            
     # If the power is 0 nothing should be injected
     # Here I just check the zero bins in DM0 at the start and set them all to 0 at the end
     # There are probably easier ways to do this
     zero_bins = pspec.power_spectra[0, :] == 0
 
     injection_output_dict = Injection(
-        pspec, full_harm_bins, **injection_dict, scale_injections=scale_injections
+        pspec, full_harm_bins, **injection_dict, scale_injections=scale_injections, 
+        orbit_params = orbit_params,
     ).injection()
     if len(injection_output_dict["injected_powers"]) == 0:
         log.info("Pulsar too weak.")
@@ -781,6 +897,7 @@ def main(
     injection_dict["FWHM"] = injection_output_dict["FWHM"]
     injection_dict["TPA_idx"] = injection_output_dict["TPA_idx"]
     injection_dict["injected_powers"] = injection_output_dict["injected_powers"]
+    injection_dict["orbit_params"] = injection_output_dict["orbit_params"]
 
     if isinstance(injection_dict["profile"], (np.ndarray, list)):
         injection_dict["profile"] = "custom_profile"
