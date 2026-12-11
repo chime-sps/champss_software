@@ -4,7 +4,7 @@ import os
 import json
 from importlib.resources import files
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 import numpy as np
 import scipy.stats as stats
@@ -526,8 +526,8 @@ class Injection:
                 harmonics (ndarray) : Fourier-transformed harmonics of the profile convolved with
                                         [cycles] number of Delta functions
         """
-        f_to_use = self.f if f_to_use == None else f_to_use
-
+        f_to_use = self.f if f_to_use is None else f_to_use
+        
         n_harm = len(prof_fft)
         # Because of the rapid drop-off of the sinc function, adding further interpolation bins gives a negligible increase
         # in power fidelity. Hence the default is 4.
@@ -547,32 +547,37 @@ class Injection:
         np.add.at(harmonics, inverse, all_powers[valid])
 
         return bins, harmonics
+    
+    @cached_property
+    def f_obs_per_day(self):
+        """
+        This function computes the observed spin frequency on each day and caches it.
+        """
+        chime = coord.EarthLocation.of_site('CHIME')
+        psr = coord.SkyCoord(self.pspec_obj.ra, self.pspec_obj.dec, unit=u.deg, frame='icrs')
+
+        topo_times = time.Time(self.pspec_obj.datetimes, scale='utc', location=chime)
+        bary_mjds = (topo_times.tdb + topo_times.light_travel_time(psr)).mjd
+
+        # power spectrum is already barycentred by the time we get to injections
+        f_obs = spin_evolution_BT(np.atleast_1d(bary_mjds),
+                                 self.f,
+                                 self.orbit_params['A1'],
+                                 self.orbit_params['PB'],
+                                 self.orbit_params['T0'],
+                                 self.orbit_params['e'],
+                                 np.deg2rad(self.orbit_params['omega']))  # make sure omega is in deg
+
+        return f_obs
 
     def add_slow_orbit(self, prof_fft, df, N=4):
         """
         This function injects a binary pulsar under the approximation that the frequency across a single
         observation is constant.
         """
-
-        chime = coord.EarthLocation.of_site('CHIME')
-        psr = coord.SkyCoord(self.pspec_obj.ra, self.pspec_obj.dec, unit = u.deg, frame = 'icrs')
-
         all_bins, all_harms = [], []
 
-        for i in range(self.ndays):
-            topo_time = time.Time(self.pspec_obj.datetimes[i], scale = 'utc', location = chime) # fix this formatting...
-            ltt_bary = topo_time.light_travel_time(psr)
-            bary_time = topo_time.tdb + ltt_bary     
-
-            # power spectrum is already barycentred by the time we get to injections
-            f_obs = spin_evolution_BT(bary_time.mjd,
-                                      self.f,
-                                      self.orbit_params['A1'],
-                                      self.orbit_params['PB'],
-                                      self.orbit_params['T0'],
-                                      self.orbit_params['e'],
-                                      self.orbit_params['omega'])
-            
+        for f_obs in self.f_obs_per_day:
             b, h = self.scalloping(prof_fft, df, N=N, f_to_use=f_obs)
             all_bins.append(np.ravel(b))
             all_harms.append(np.ravel(h) / self.ndays)
@@ -585,7 +590,6 @@ class Injection:
 
         return bins, harmonics
 
- 
     def get_rednoise_normalisation(self, inj_bins, inj_dms):
         """
         This function retrieves the rednoise information from the power spectrum and
