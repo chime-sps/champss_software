@@ -193,6 +193,7 @@ class PowerSpectraPipeline:
         injection_idx,
         only_injections,
         scale_injections=False,
+        orbit_file=None,
         filepath="./",
         prefix="",
         manual_candidates=[],
@@ -206,6 +207,7 @@ class PowerSpectraPipeline:
             injection_idx,
             only_injections,
             scale_injections,
+            orbit_file=orbit_file,
             manual_candidates=manual_candidates,
         )
         if self.write_ps_detections and power_spectra_detection_clusters is not None:
@@ -321,6 +323,7 @@ class StackSearchPipeline:
         injection_idx=None,
         only_store_injections=False,
         scale_injections=False,
+        orbit_file=None,
         file=None,
         manual_candidates=[],
     ):
@@ -406,6 +409,7 @@ class StackSearchPipeline:
                     injection_idx,
                     only_store_injections,
                     scale_injections,
+                    orbit_file=orbit_file,
                     manual_candidates=manual_candidates,
                 )
             else:
@@ -424,6 +428,7 @@ class StackSearchPipeline:
         injection_idx=None,
         only_store_injections=False,
         scale_injections=False,
+        orbit_file=None,
         manual_candidates=[],
     ):
         """
@@ -467,6 +472,7 @@ class StackSearchPipeline:
                         injection_idx,
                         only_store_injections,
                         scale_injections,
+                        orbit_file=orbit_file,
                         manual_candidates=manual_candidates,
                     )
                 stacked_power_spectra = self._ps_stack.stack(monthly_power_spectra)
@@ -521,6 +527,7 @@ class StackSearchPipeline:
                 injection_idx,
                 only_store_injections,
                 scale_injections,
+                orbit_file=orbit_file,
                 manual_candidates=manual_candidates,
             )
             if self.write_ps_detections:
