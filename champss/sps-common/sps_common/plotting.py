@@ -12,19 +12,19 @@ import warnings
 
 log = logging.getLogger(__name__)
 
-
 def truncate_number_string(number, max_decimal=6):
     if isinstance(number, str):
         # is already string
         return number
+    if isinstance(number, dict):
+        return "\n".join(f"{k}: {truncate_number_string(v, max_decimal)}" for k, v in number.items())
     base_string = f"{number}"
     split_string = base_string.split(".")
     if len(split_string) == 1:
         return base_string
     else:
         decimals = min(len(split_string[-1]), max_decimal)
-        return f"{number:.{decimals}f}"
-
+        return f"{number:.{decimals}f}" if isinstance(number, (int, float)) else str(number)
 
 def plot_text(fig, panel, grid_points, candidate):
     ax_text = fig.add_subplot(grid_points)
