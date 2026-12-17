@@ -410,8 +410,8 @@ def run_file_pipeline(
     nsamps = fdmt_config.chunk_size + num_dms
     dm_step = fdmt_config.dm_step
     fdmt = FDMT(
-        obs_header.fch1,
-        obs_header.fch1 + obs_header.bw,
+        FREQ_BOTTOM,
+        FREQ_TOP,
         obs_spectrum.shape[0],
         nsamps,
         TSAMP,
