@@ -27,9 +27,8 @@ from ps_processes.processes.ps_stack import PowerSpectraStack
 def psrfits_start_mjd(observation):
     """
     Hard coded utility to find the start date of a filterbank file.
-    This is necessary because both `your`
-    and PRESTO assume NSUBOFFS is NOT cumulative, but Murriyang uses a cumulative
-    count.
+    This is necessary because both `your` assumes  NSUBOFFS is NOT
+    cumulative, but Murriyang uses a cumulative count.
     """
     fits = observation.fits
     primary = fits[0].header
@@ -219,115 +218,42 @@ def apply_logging_config(config, log_file="./logs/default.log"):
             log.debug("Set %s level to: %s", module_name, level)
 
 
-@click.command(context_settings={"help_option_names": ["-h", "--help"]})
-@click.option(
-    "--obs-file",
-    type=str,
-    help="File containing the observation. Needs to be readable using your.",
-    required=True,
-)
-@click.option(
-    "--stack-file", type=str, help="File where power spectra are saved.", required=True
-)
-@click.option(
-    "--config-file",
-    default="sps_config.yml",
-    type=str,
-    help="Name of used config. Default: sps_config.yml",
-)
-@click.option(
-    "--config-options",
-    default="{}",
-    type=str,
-    help=(
-        "Additional options that overwrite the config options. Provide a string that would define a python dictionary"
-        """For example use --config-options '{"beamform": {"max_mask_frac": 0.1}}' """
-    ),
-)
-@click.option(
-    "--num-threads",
-    default=4,
-    type=int,
-    help=("Number of multiprocessing threads to use."),
-)
-@click.option(
-    "--maxdm",
-    default=200.0,
-    type=float,
-    help="Maximum DM. Config value will be ignored.",
-)
-@click.option(
-    "-t",
-    "--time-downsample",
-    default=1,
-    type=int,
-    help="Average this many adjacent time samples on read.",
-)
-@click.option(
-    "--rfifind-mask",
-    default=None,
-    type=click.Path(exists=True, dir_okay=False),
-    help="PRESTO rfifind .mask file.",
-)
-@click.option(
-    "--fmin",
-    default=None,
-    type=float,
-    help="Lowest frequency to use (MHz).",
-)
-@click.option(
-    "--fmax",
-    default=None,
-    type=float,
-    help="Highest frequency to use (MHz).",
-)
-@click.option(
-    "--zero-dm-birdies",
-    is_flag=True,
-    default=False,
-    help="\n".join(
-        [
-            "\b",
-            "Zap zero-DM birdies! Pew pew!!!!",
-            "       /",
-            "      /_   *ZAP*",
-            "       /",
-            "      /",
-            " ",
-            "    <(x )___",
-            "     ( ._> /",
-            "      `---'",
-            "       _||",
-        ]
-    ),
-)
-@click.option(
-    "--telescope",
-    default=None,
-    type=str,
-    help="Name of used telescope, could probably also be extracted, but your does not interpret telescope ids.",
-)
-def run_file_pipeline(
+def process_observation(
     obs_file,
-    stack_file,
-    config_file,
-    config_options,
+    config,
     num_threads,
     maxdm,
-    time_downsample,
+    tdec,
     rfifind_mask,
     fmin,
     fmax,
     zero_dm_birdies,
     telescope,
+    chan_order,
 ):
-    config = load_config(config_file, config_options)
-    apply_logging_config(config)
-    multiprocessing.set_start_method("forkserver", force=True)
+    """
+    Read, mask, downsample and dedisperse one file, and make its power spectra.
 
+    Returns the PowerSpectra object (in shared memory; call
+    unlink_shared_memory() on it when done).
+    """
     observation = your.Your(obs_file)
     obs_header = observation.your_header
     log.info(obs_header)
+
+    # Optionally override the header's channel direction. Keeps the same band,
+    # but changes which end of it channel 0 is.
+    if chan_order != "auto":
+        want_sign = 1.0 if chan_order == "ascending" else -1.0
+        if np.sign(obs_header.foff) != want_sign:
+            top_or_bottom = obs_header.fch1 + obs_header.foff * (obs_header.nchans - 1)
+            obs_header.fch1 = top_or_bottom
+            obs_header.foff = want_sign * abs(obs_header.foff)
+            log.warning(
+                f"--chan-order {chan_order} disagrees with the header."
+                "Because why would life be easy?"
+            )
+
     tstart = obs_header.tstart
     if observation.format == "fits":
         tstart = psrfits_start_mjd(observation)
@@ -355,8 +281,8 @@ def run_file_pipeline(
     if rfifind_mask is not None:
         rfi_mask = read_rfifind_mask(rfifind_mask, observation, chans, tstart)
         log.info("Yeehaw! Loaded rfifind mask!")
+
     # read-in and downsampling
-    tdec = time_downsample
     log.info(f"Downsampling in time by a factor of {tdec}.")
     nout = obs_header.nspectra // tdec
     target_bytes = 1 * 1024**3
@@ -443,13 +369,13 @@ def run_file_pipeline(
         freq_top=FREQ_TOP,
         tsamp=TSAMP,
     )
+    del obs_spectrum, skybeam
 
     log.info(f"Created {len(dts.dms)} DM trials up to a DM of {max(dts.dms)}")
 
     padded_length = int(
         np.power(2, np.ceil(np.log(dts.dedisp_ts.shape[1]) / np.log(2)))
     )
-    spectra_nbit = config.ps_creation.nbit
 
     psc_pipeline = PowerSpectraCreation(
         num_threads=num_threads,
@@ -464,92 +390,224 @@ def run_file_pipeline(
         dynamic_filter_config=OmegaConf.to_container(
             config.ps_creation.dynamic_filter_config
         ),
-        nbit=spectra_nbit,
+        nbit=config.ps_creation.nbit,
         telescope_location=telescope_location,
     )
-    power_spectra = psc_pipeline.transform(dts)
+    return psc_pipeline.transform(dts)
+
+
+def search_and_write(pss_pipeline, fg, power_spectra, plot_folder, cand_path, label):
+    """Search power spectra, then plot and write the candidates."""
+    pss_pipeline.full_harm_bins = None  # clear cached array
+    clusters, _ = pss_pipeline.search(power_spectra)
+    spcc = fg.make_single_pointing_candidate_collection(clusters, power_spectra)
+    plotted = spcc.plot_candidates(
+        folder=plot_folder, sigma_threshold=0, dm_threshold=-1
+    )
+    log.info(f"Plotted {len(plotted)} {label}candidates.")
+    os.makedirs(os.path.dirname(cand_path), exist_ok=True)
+    spcc.write(cand_path)
+    log.info(f"Wrote {label}candidates to {cand_path}.")
+
+
+@click.command(context_settings={"help_option_names": ["-h", "--help"]})
+@click.argument(
+    "obs_files",
+    nargs=-1,
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+)
+@click.option(
+    "--stack-file",
+    type=str,
+    help="File where power spectra are saved.",
+    required=True,
+)
+@click.option(
+    "--save-singles",
+    is_flag=True,
+    default=False,
+    help="Also save each file's own power spectra as <file name>.hdf5 in the "
+    "current directory.",
+)
+@click.option(
+    "--config-file",
+    default="sps_config.yml",
+    type=str,
+    help="Name of used config. Default: sps_config.yml",
+)
+@click.option(
+    "--config-options",
+    default="{}",
+    type=str,
+    help=(
+        "Additional options that overwrite the config options. Provide a string that would define a python dictionary"
+        """For example use --config-options '{"beamform": {"max_mask_frac": 0.1}}' """
+    ),
+)
+@click.option(
+    "--num-threads",
+    default=4,
+    type=int,
+    help=("Number of multiprocessing threads to use."),
+)
+@click.option(
+    "--maxdm",
+    default=200.0,
+    type=float,
+    help="Maximum DM. Config value will be ignored.",
+)
+@click.option(
+    "-t",
+    "--time-downsample",
+    default=1,
+    type=int,
+    help="Average this many adjacent time samples on read.",
+)
+@click.option(
+    "--rfifind-mask",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False),
+    help="PRESTO rfifind .mask file.",
+)
+@click.option(
+    "--fmin",
+    default=None,
+    type=float,
+    help="Lowest frequency to use (MHz).",
+)
+@click.option(
+    "--fmax",
+    default=None,
+    type=float,
+    help="Highest frequency to use (MHz).",
+)
+@click.option(
+    "--zero-dm-birdies",
+    is_flag=True,
+    default=False,
+    help="\n".join(
+        [
+            "\b",
+            "Zap zero-DM birdies! Pew pew!!!!",
+            "       /",
+            "      /_   *ZAP*",
+            "       /",
+            "      /",
+            " ",
+            "    <(x )___",
+            "     ( ._> /",
+            "      `---'",
+            "       _||",
+        ]
+    ),
+)
+@click.option(
+    "--telescope",
+    default=None,
+    type=str,
+    help="Name of used telescope, could probably also be extracted, but your does not interpret telescope ids.",
+)
+@click.option(
+    "--chan-order",
+    type=click.Choice(["auto", "ascending", "descending"]),
+    default="auto",
+    help="Frequency order of the channels in the file. 'auto' trusts the header.",
+)
+def run_file_pipeline(
+    obs_files,
+    stack_file,
+    save_singles,
+    config_file,
+    config_options,
+    num_threads,
+    maxdm,
+    time_downsample,
+    rfifind_mask,
+    fmin,
+    fmax,
+    zero_dm_birdies,
+    telescope,
+    chan_order,
+):
+    config = load_config(config_file, config_options)
+    apply_logging_config(config)
+    multiprocessing.set_start_method("forkserver", force=True)
 
     pss_pipeline = PowerSpectraSearch(
         **OmegaConf.to_container(config.ps.ps_search_config),
         num_threads=num_threads,
         update_db=False,
     )
-
-    (
-        power_spectra_detection_clusters,
-        power_spectra_detections,
-    ) = pss_pipeline.search(
-        power_spectra,
-    )
-
     fg = Features.from_config(
         OmegaConf.to_container(config.cands.features),
         OmegaConf.to_container(config.cands.arrays),
         num_threads=num_threads,
     )
-
-    spcc = fg.make_single_pointing_candidate_collection(
-        power_spectra_detection_clusters, power_spectra
-    )
-
-    plotted_cands = spcc.plot_candidates(
-        folder="./single_observation_plots/", sigma_threshold=0, dm_threshold=-1
-    )
-    log.info(f"Plotted {len(plotted_cands)} candidates.")
-    cand_folder = "./single_observation_candidates/"
-    os.makedirs(cand_folder, exist_ok=True)
-    cand_path = (
-        cand_folder
-        + os.path.splitext(os.path.basename(obs_file))[0]
-        + "_candidates.npz"
-    )
-    spcc.write(cand_path)
-    log.info(f"Wrote candidates to {cand_path}.")
-
     stack_nbit = config.ps.ps_stack_config.stack_nbit
+    stack_config = OmegaConf.to_container(config.ps.ps_stack_config)
+    stack_config["qc"] = False
+    stack_config["qc_config"] = {}
+    ps_stack_pipeline = PowerSpectraStack(
+        mode="month",
+        update_db=False,
+        spectra_nbit=stack_nbit,
+        **stack_config,
+    )
+    stack_path = os.path.abspath(stack_file)
 
-    stack_exists = os.path.isfile(stack_file)
-    if not stack_exists:
-        log.info(f"Stack does not exist. Writing new stack to {stack_file}.")
-        power_spectra.write(stack_file, nbit=stack_nbit)
-    else:
-        stack_config = OmegaConf.to_container(config.ps.ps_stack_config)
-        stack_config["qc"] = False
-        stack_config["qc_config"] = {}
-        ps_stack_pipeline = PowerSpectraStack(
-            mode="month",
-            update_db=False,
-            spectra_nbit=stack_nbit,
-            **stack_config,
-        )
-        power_spectra_stacked = ps_stack_pipeline.stack_power_spectra_readout(
-            power_spectra, stack_file
-        )
-        stack_path = os.path.abspath(stack_file)
-        ps_stack_pipeline.replace_spectra(power_spectra_stacked, stack_path, stack_path)
-
-        pss_pipeline.full_harm_bins = None  # clear cached array
-        (
-            power_spectra_detection_clusters_stacked,
-            power_spectra_detections_stacked,
-        ) = pss_pipeline.search(power_spectra_stacked)
-
-        spcc_stacked = fg.make_single_pointing_candidate_collection(
-            power_spectra_detection_clusters_stacked, power_spectra_stacked
+    stacked = None  # in-memory copy of the full stack after the latest file
+    for k, obs_file in enumerate(obs_files):
+        log.info(f"=== File {k + 1} of {len(obs_files)}: {obs_file} ===")
+        name = os.path.splitext(os.path.basename(obs_file))[0]
+        power_spectra = process_observation(
+            obs_file,
+            config,
+            num_threads,
+            maxdm,
+            time_downsample,
+            rfifind_mask,
+            fmin,
+            fmax,
+            zero_dm_birdies,
+            telescope,
+            chan_order,
         )
 
-        plotted_cands = spcc_stacked.plot_candidates(
-            folder="./stack_plots/", sigma_threshold=0, dm_threshold=-1
+        search_and_write(
+            pss_pipeline,
+            fg,
+            power_spectra,
+            "./single_observation_plots/",
+            f"./single_observation_candidates/{name}_candidates.npz",
+            "",
         )
-        log.info(f"Plotted {len(plotted_cands)} stack candidates.")
-        cand_folder = "./stack_candidates/"
-        os.makedirs(cand_folder, exist_ok=True)
-        cand_path = (
-            cand_folder
-            + os.path.splitext(os.path.basename(stack_file))[0]
-            + "_candidates.npz"
-        )
-        spcc_stacked.write(cand_path)
-        log.info(f"Wrote stack candidates to {cand_path}.")
 
-    power_spectra.unlink_shared_memory()
+        if save_singles:
+            single_path = f"{name}.hdf5"
+            power_spectra.write(single_path, nbit=stack_nbit)
+            log.info(f"Saved power spectra of {obs_file} to {single_path}.")
+
+        if stacked is not None:
+            stacked.unlink_shared_memory()  # previous file's spectra, now on disk
+        if not os.path.isfile(stack_path):
+            log.info(f"Stack does not exist. Writing new stack to {stack_file}.")
+            power_spectra.write(stack_path, nbit=stack_nbit)
+            stacked = power_spectra
+        else:
+            stacked = ps_stack_pipeline.stack_power_spectra_readout(
+                power_spectra, stack_path
+            )
+            ps_stack_pipeline.replace_spectra(stacked, stack_path, stack_path)
+
+    # search the full stack
+    stack_name = os.path.splitext(os.path.basename(stack_file))[0]
+    search_and_write(
+        pss_pipeline,
+        fg,
+        stacked,
+        "./stack_plots/",
+        f"./stack_candidates/{stack_name}_candidates.npz",
+        "stack ",
+    )
+    stacked.unlink_shared_memory()
