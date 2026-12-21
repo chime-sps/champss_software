@@ -171,14 +171,16 @@ def plot_candidate_archive(
         Whether to perform acceleration search (default True)
     dm_search : bool
         Whether to perform DM search (default True)
-    f0search : dict, optional
-        If provided, performs F0 search instead of accel_search.
-        Dictionary containing parameters to pass to compute_accel_steps.
-        Common parameters include:
+    f0search : bool or dict, optional
+        If truthy, performs F0 search instead of accel_search. True uses the default
+        range of compute_accel_steps (two phase wraps). A dict is passed on to
+        compute_accel_steps. Common parameters include:
         - 'stack_binary_search': bool, use velocity-based f0 range
-        - 'vmax': astropy.Quantity, maximum orbital velocity
+        - 'vmax': astropy.Quantity or float in km/s, maximum orbital velocity
         - 'Pbmin': astropy.Quantity, minimum binary period
         - 'phase_accuracy': float, required phase accuracy
+        - 'f0_centre_offset': float in Hz, centre of the F0 grid relative to the
+          folding frequency (not passed to compute_accel_steps)
     foldpath : str
         Base path for saving folded candidate plots
     plot_bw : bool
@@ -308,7 +310,10 @@ def plot_candidate_archive(
         print(f"Acceleration search with {len(f0s)} F0, {len(f1s)} F1 trials")
 
         prof2D = np.mean(fs_bin.squeeze(), 1)
-        chi2_grid = phase_loop(prof2D, dts, f0s, f1s, metric=1)
+        # A signal at true frequency f0_fold + df0 (and f1) drifts in folded phase by
+        # -(df0 * t + f1 * t^2 / 2); phase_loop aligns a drift of +(f0 * t + ...), so pass the
+        # negated axes. chi2_grid[i, j] then belongs to the true offsets f0s[i], f1s[j].
+        chi2_grid = phase_loop(prof2D, dts, -f0s, -f1s, metric=1)
         i_f0, i_f1 = np.unravel_index(np.argmax(chi2_grid), chi2_grid.shape)
         f0_best = f0s[i_f0]
         f1_best = f1s[i_f1]
@@ -319,7 +324,7 @@ def plot_candidate_archive(
         i_phis = (dphis * npbin).astype("int")
         if not f0search:
             for i in range(fs_bin.shape[0]):
-                fs_bin[i] = np.roll(fs_bin[i], -i_phis[i], axis=-1)
+                fs_bin[i] = np.roll(fs_bin[i], i_phis[i], axis=-1)
         else:
             print("Computing accel grid, but only showing profile from F0 search")
 
@@ -353,8 +358,16 @@ def plot_candidate_archive(
         dts = dts - np.median(dts)
         npbin = fs_bin.shape[-1]
 
-        # Get F0 steps using compute_accel_steps (ignore F1 steps)
-        f0s, _ = compute_accel_steps(dts, f0, npbin)
+        # Get F0 steps using compute_accel_steps (ignore F1 steps). A dict passed as
+        # f0search is forwarded to compute_accel_steps (e.g. stack_binary_search and
+        # vmax for binary candidates); "f0_centre_offset" (Hz) shifts the grid, e.g.
+        # to centre it on the U-shape centre instead of the folding frequency.
+        f0search_kwargs = dict(f0search) if isinstance(f0search, dict) else {}
+        f0_centre_offset = float(f0search_kwargs.pop("f0_centre_offset", 0.0))
+        if "vmax" in f0search_kwargs and not hasattr(f0search_kwargs["vmax"], "unit"):
+            f0search_kwargs["vmax"] = float(f0search_kwargs["vmax"]) * u.km / u.s
+        f0s, _ = compute_accel_steps(dts, f0, npbin, **f0search_kwargs)
+        f0s = f0s + f0_centre_offset
 
         print(f"F0 search over {len(f0s)} trials from {f0s[0]:.2e} to {f0s[-1]:.2e} Hz")
 
@@ -365,14 +378,15 @@ def plot_candidate_archive(
         F0profs = np.zeros((len(f0s), npbin))
 
         for i_f0, df0 in enumerate(f0s):
-            # Calculate phase shifts for this F0 offset
+            # A signal at true frequency f0_fold + df0 drifts in folded phase by -df0 * t
+            # (its pulses arrive slightly earlier each turn), so undo it by rolling forward.
             dphis = df0 * dts
             i_phis = (dphis * npbin).astype("int")
 
             # Shift each time sample and average
             prof2D_shifted = np.copy(prof2D)
             for i_t in range(prof2D_shifted.shape[0]):
-                prof2D_shifted[i_t] = np.roll(prof2D_shifted[i_t], -i_phis[i_t])
+                prof2D_shifted[i_t] = np.roll(prof2D_shifted[i_t], i_phis[i_t])
 
             # Average over time to get profile
             F0profs[i_f0] = np.nanmean(prof2D_shifted, 0)
@@ -389,11 +403,11 @@ def plot_candidate_archive(
             _npz['F0_SNs'] = F0_SNs.copy()
             _npz['F0profs'] = F0profs.copy()
 
-        # Apply best F0 correction to fs_bin for subsequent plots
+        # Apply best F0 correction to fs_bin for subsequent plots (same sign as above)
         dphis = f0_best * dts
         i_phis = (dphis * npbin).astype("int")
         for i in range(fs_bin.shape[0]):
-            fs_bin[i] = np.roll(fs_bin[i], -i_phis[i], axis=-1)
+            fs_bin[i] = np.roll(fs_bin[i], i_phis[i], axis=-1)
 
         # Plot phase-F0 grid (similar to DM-phase panel)
         F0profs_tiled = np.tile(F0profs, (1, 2))  # Tile for 2 rotations

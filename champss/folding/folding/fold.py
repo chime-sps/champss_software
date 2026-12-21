@@ -326,7 +326,7 @@ class Fold:
 
         return alias_results
 
-    def plot(self, sigma=None, foldpath_plots=None):
+    def plot(self, sigma=None, foldpath_plots=None, f0search=True):
         """
         Create plots for the folded candidate, using plot_candidate.py
 
@@ -336,6 +336,9 @@ class Fold:
             Pipeline sigma of candidate
         foldpath_plots : str, optional
             Path for saving plots (default: foldpath + "/plots/folded_candidate_plots/")
+        f0search : bool or dict, optional
+            Passed to plot_candidate_archive. Use e.g.
+            {"stack_binary_search": True, "vmax": 300} for binary candidates.
 
         Returns
         -------
@@ -361,6 +364,7 @@ class Fold:
             self.coord_path,
             cand_info=cand_info,
             foldpath=foldpath_plots,
+            f0search=f0search,
         )
 
         log.info(f"SN of folded profile: {SN_arr}")
