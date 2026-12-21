@@ -783,6 +783,12 @@ def deposit_stack_work(workflow_buckets_name, httpcontext, stack_parameters):
     help="To run the stacking part of the pipeline or not.",
 )
 @click.option(
+    "--run-injections",
+    default=True,
+    type=bool,
+    help="To inject random fake pulsars into the power spectra in the pipeline or not.",
+)
+@click.option(
     "--pipeline-arguments",
     default="",
     type=str,
@@ -842,6 +848,7 @@ def run_all_pipeline_processes(
     docker_image_name,
     docker_service_name_prefix,
     run_stacking,
+    run_injections,
     pipeline_arguments,
     pipeline_config_options,
     alert_slack,
@@ -916,7 +923,7 @@ def run_all_pipeline_processes(
             "config_options": pipeline_config_options,
             "known_source_threshold": 10,
             "manual_candidates": ["nearby_ks 0.5 search", "injections"],
-            "injection_path": "random",
+            "injection_path": "random" if run_injections else None,
         }
         if pipeline_arguments != "":
             split_args = pipeline_arguments.split("--")
@@ -1005,7 +1012,9 @@ def run_all_pipeline_processes(
     processing_tier_limits = models.processing_tier_limits
     processing_tier_names = models.processing_tier_names
     cpus_per_gb = (
-        compute_node_cpus_per_gb(docker_client) if cpus_per_container == "auto" else None
+        compute_node_cpus_per_gb(docker_client)
+        if cpus_per_container == "auto"
+        else None
     )
     for tier_name, tier_limit in zip(processing_tier_names, processing_tier_limits):
         service_name = f"processing-{tier_name}"
@@ -1270,6 +1279,12 @@ def run_all_pipeline_processes(
     help="To run the stacking part of the pipeline or not.",
 )
 @click.option(
+    "--run-injections",
+    default=True,
+    type=bool,
+    help="To inject random fake pulsars into the power spectra in the pipeline or not.",
+)
+@click.option(
     "--pipeline-arguments",
     default="",
     type=str,
@@ -1331,6 +1346,7 @@ def start_processing_manager(
     run_classification,
     run_folding,
     run_stacking,
+    run_injections,
     pipeline_arguments,
     pipeline_config_options,
     skip_finding_processes,
@@ -1515,6 +1531,8 @@ def start_processing_manager(
                         docker_service_name_prefix,
                         "--run-stacking",
                         run_stacking,
+                        "--run-injections",
+                        run_injections,
                         "--pipeline-arguments",
                         pipeline_arguments,
                         "--pipeline-config-options",
@@ -2190,6 +2208,12 @@ def start_processing_manager(
     help="To run the stacking part of the pipeline or not.",
 )
 @click.option(
+    "--run-injections",
+    default=True,
+    type=bool,
+    help="To inject random fake pulsars into the power spectra in the pipeline or not.",
+)
+@click.option(
     "--pipeline-arguments",
     default="",
     type=str,
@@ -2236,6 +2260,7 @@ def start_processing_services(
     run_classification,
     run_folding,
     run_stacking,
+    run_injections,
     pipeline_arguments,
     pipeline_config_options,
     run_stack_search,
@@ -2259,6 +2284,7 @@ def start_processing_services(
             f" {pipeline_docker_image_name} --run-pipeline"
             f" {run_pipeline} --run-multipointing {run_multipointing} --run-folding"
             f" {run_folding} --run-stacking {run_stacking} --datpath {datpath}"
+            f" --run-injections {run_injections}"
             f" --run-classification {run_classification}"
             f' --pipeline-arguments "{pipeline_arguments}"'
             f' --pipeline-config-options "{pipeline_config_options}"'
