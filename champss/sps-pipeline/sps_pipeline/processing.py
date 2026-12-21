@@ -4,6 +4,7 @@ import datetime as dt
 import logging
 import math
 import os
+import shlex
 import sys
 import time
 import traceback
@@ -90,6 +91,96 @@ def container_cpus(cpus_per_container, tier_gb, cpus_per_gb):
             return None
         return max(1, math.ceil(tier_gb * cpus_per_gb - 1e-9))
     return max(1, int(cpus_per_container))
+
+
+TRUE_STRINGS = {"true", "1", "yes", "on"}
+FALSE_STRINGS = {"false", "0", "no", "off"}
+
+
+def parse_pipeline_arguments(pipeline_arguments, command=None):
+    """
+    Turn a --pipeline-arguments string into parameters of the pipeline command.
+
+    The string holds options of the pipeline command (sps_pipeline.pipeline.main), for
+    example "--only-injections --plot-threshold 7 --manual-candidates 'FS J0000+00'".
+    Options may be written with dashes or underscores and as --name value or
+    --name=value. A value with spaces is quoted, or its words follow the option name.
+    A flag on its own is True, or takes true/false; --no-<flag> sets an on/off flag
+    False. The value none (or null) unsets an option, so the pipeline uses its default. Options that can be given several times (multiple) collect a list, which
+    replaces the default.
+
+    Returns
+    =======
+    params: dict
+        The parameters, keyed by the python names of the options
+
+    Raises
+    ======
+    click.BadParameter
+        For an unknown option, or a value that does not fit the option
+    """
+    if command is None:
+        from sps_pipeline.pipeline import main as command
+    options = {
+        param.name: param for param in command.params if isinstance(param, click.Option)
+    }
+    negations = {}
+    for param in options.values():
+        for opt in param.secondary_opts:
+            negations[opt.lstrip("-").replace("-", "_")] = param.name
+
+    def fail(message):
+        raise click.BadParameter(message, param_hint="--pipeline-arguments")
+
+    # Group the words into (name, values)
+    groups = []
+    for token in shlex.split(pipeline_arguments):
+        if token.startswith("--") and len(token) > 2:
+            name, has_value, value = token[2:].partition("=")
+            groups.append((name.replace("-", "_"), [value] if has_value else []))
+        elif not groups:
+            fail(f"'{token}' does not follow an option name")
+        else:
+            groups[-1][1].append(token)
+
+    params = {}
+    for name, values in groups:
+        if name in negations and name not in options:
+            if values:
+                fail(f"--{name} takes no value")
+            params[negations[name]] = False
+            continue
+        param = options.get(name)
+        if param is None:
+            fail(
+                f"Unknown pipeline option --{name}. Known: {', '.join(sorted(options))}"
+            )
+        if param.is_flag:
+            if not values:
+                params[name] = True
+            elif len(values) == 1 and values[0].lower() in TRUE_STRINGS | FALSE_STRINGS:
+                params[name] = values[0].lower() in TRUE_STRINGS
+            else:
+                fail(
+                    f"--{name} is a flag and takes true or false, not {' '.join(values)}"
+                )
+            continue
+        if not values:
+            fail(f"--{name} needs a value")
+        value = " ".join(values)
+        if value.lower() in ("none", "null"):
+            # Unset: the pipeline uses the option's default
+            params[name] = None
+            continue
+        try:
+            param.type.convert(value, param, None)
+        except click.BadParameter as error:
+            fail(f"--{name}: {error.message}")
+        if param.multiple:
+            params.setdefault(name, []).append(value)
+        else:
+            params[name] = value
+    return params
 
 
 def scale_down_service(service_name):
@@ -792,7 +883,9 @@ def deposit_stack_work(workflow_buckets_name, httpcontext, stack_parameters):
     "--pipeline-arguments",
     default="",
     type=str,
-    help=("Additional pipeline arguments."),
+    help=(
+        "Additional options of the pipeline command, as for start-processing-services."
+    ),
 )
 @click.option(
     "--pipeline-config-options",
@@ -925,21 +1018,7 @@ def run_all_pipeline_processes(
             "manual_candidates": ["nearby_ks 0.5 search", "injections"],
             "injection_path": "random" if run_injections else None,
         }
-        if pipeline_arguments != "":
-            split_args = pipeline_arguments.split("--")
-            for arg_string in split_args:
-                arg_string = arg_string.strip()
-                if arg_string != "":
-                    arg_count = len(arg_string.split(" "))
-                    if arg_count > 2:
-                        argument, value = arg_string.split(" ", 1)
-                        workflow_params[argument] = (value,)
-                    elif arg_count == 1:
-                        workflow_params[argument] = value
-                    else:
-                        log.error(
-                            "Flags not implimented yet. Reformated your option to --option_python_name True"
-                        )
+        workflow_params.update(parse_pipeline_arguments(pipeline_arguments))
         process_ids = [process["_id"] for process in all_processes]
         pool = Pool(4)
         # First deposit all process in workflow bucket
@@ -1289,9 +1368,10 @@ def run_all_pipeline_processes(
     default="",
     type=str,
     help=(
-        "Additional pipeline arguments. Not usable for --config-options."
-        "Use -- to separate options but use the python names of the variables (with underscored instead of dashes) instead of the cli names."
-        """For example: "--only_injections True --kst 10" """
+        "Additional options of the pipeline command (run-pipeline). Not usable for"
+        " --config-options. Dashes or underscores, --name value or --name=value; a flag"
+        " alone is true, --no-<flag> false; quote values with spaces in single quotes."
+        """ For example: "--only-injections --plot-threshold 7" """
     ),
 )
 @click.option(
@@ -2218,9 +2298,10 @@ def start_processing_manager(
     default="",
     type=str,
     help=(
-        "Additional pipeline arguments. Not usable for --config-options."
-        "Use -- to separate options but use the python names of the variables (with underscored instead of dashes) instead of the cli names."
-        """For example: "--only_injections True --kst 10" """
+        "Additional options of the pipeline command (run-pipeline). Not usable for"
+        " --config-options. Dashes or underscores, --name value or --name=value; a flag"
+        " alone is true, --no-<flag> false; quote values with spaces in single quotes."
+        """ For example: "--only-injections --plot-threshold 7" """
     ),
 )
 @click.option(
@@ -2269,6 +2350,8 @@ def start_processing_services(
     """Start the processing manager and the cleanup service."""
     # Please run "docker login" in your CLI to allow retrieval of the images
     log.setLevel(logging.INFO)
+    # Check the pipeline arguments now, rather than when the manager deposits work
+    parse_pipeline_arguments(pipeline_arguments)
 
     docker_client = docker.from_env()
 
@@ -2286,7 +2369,7 @@ def start_processing_services(
             f" {run_folding} --run-stacking {run_stacking} --datpath {datpath}"
             f" --run-injections {run_injections}"
             f" --run-classification {run_classification}"
-            f' --pipeline-arguments "{pipeline_arguments}"'
+            f" --pipeline-arguments {shlex.quote(pipeline_arguments)}"
             f' --pipeline-config-options "{pipeline_config_options}"'
             f" --run-stack-search {run_stack_search} --stack-name {stack_name}"
         ),
