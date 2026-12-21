@@ -4,9 +4,10 @@ import logging
 import weakref
 from datetime import datetime
 from glob import glob
-from multiprocessing import shared_memory
-from typing import List
+from multiprocessing import shared_memory, Pool
+from typing import List, Optional
 from scipy.stats import mode
+from functools import partial
 
 import astropy.units as u
 import h5py
@@ -24,7 +25,8 @@ from sps_common.interfaces.single_pointing import (
     SearchAlgorithm,
     check_detection_statistic,
 )
-from sps_common.sm_utils import share_array
+from ps_processes.utilities.utilities import rednoise_normalise
+from sps_common.sm_utils import share_array, recreate_shared_array
 from sps_common.freq_cut import freq_cut_settings, kept_bins
 from sps_common.stack_quant import read_quantized, write_quantized
 
@@ -74,6 +76,7 @@ class DedispersedTimeSeries:
     obs_id = attrib(converter=str)
     shared_memory = attrib(default=None, eq=False, repr=False)
     scale = attrib(default=None)
+    nchan = attrib(type=Optional[int], default=None)
 
     def rows_float(self, start=0, stop=None, step=1):
         """Rows start:stop:step of the time series as float32 values (scaled if stored as integers)."""
@@ -86,7 +89,7 @@ class DedispersedTimeSeries:
         """Convert dm list to array and check for dm inconsistency."""
         if self.shared_memory is not None:
             weakref.finalize(self, _unlink_shared_memory, self.shared_memory)
-        if type(self.dms) != np.ndarray:
+        if type(self.dms) is not np.ndarray:
             self.dms = np.asarray(self.dms)
         if self.dedisp_ts.shape[0] != self.dms.size:
             raise ValueError(
@@ -255,6 +258,7 @@ class PowerSpectra:
     quant_step = attrib(default=None)
     overflow = attrib(default=None)
     float_rows = attrib(default=None)
+    nchan = attrib(type=Optional[int], default=None)
 
     def __attrs_post_init__(self):
         """Convert list to arrays."""
@@ -310,7 +314,7 @@ class PowerSpectra:
 
     @bad_freq_indices.validator
     def _validate_bad_freq_indices(self, attribute, value):
-        if type(value) != list:
+        if type(value) is not list:
             raise AttributeError(
                 f"The data type of {attribute.name} is not a nested list. It is a"
                 f" {type(value)}"
@@ -463,6 +467,11 @@ class PowerSpectra:
             beta = None
         else:
             beta = h5f.attrs["beta"]
+        # Older files will not include the nchan attribute
+        if "nchan" not in h5f.attrs or isinstance(h5f.attrs["nchan"], h5py.Empty):
+            nchan = None
+        else:
+            nchan = h5f.attrs["nchan"]
 
         if "rn medians" in h5f.keys():
             rn_medians = np.ones(h5f["rn medians"].shape)
@@ -487,6 +496,7 @@ class PowerSpectra:
                 rn_medians=rn_medians,
                 rn_scales=rn_scales,
                 rn_dm_indices=rn_dm_indices,
+                nchan=nchan,
             )
 
         else:
@@ -502,6 +512,7 @@ class PowerSpectra:
                 bad_freq_indices=bad_freq_indices,
                 obs_id=obs_id.astype(str).tolist(),
                 power_spectra_shared=power_spectra_shared,
+                nchan=nchan,
             )
 
     def write(self, filename, nbit=32, quant_step=None, freq_cut=None):
@@ -593,6 +604,9 @@ class PowerSpectra:
             else:
                 h5f.attrs["beta"] = self.beta
 
+            if self.nchan is not None:
+                h5f.attrs["nchan"] = self.nchan
+
     @classmethod
     def check_file_keys(
         cls,
@@ -618,7 +632,7 @@ class PowerSpectra:
         try:
             h5f = h5py.File(filename, "r")
             file_ok = all(field in h5f.keys() for field in checked_fields)
-        except:
+        except Exception:
             file_ok = False
         return file_ok
 
@@ -776,15 +790,57 @@ class PowerSpectra:
             if self.is_coded:
                 # Injections were added as codes (ps_inject): take the same codes off
                 codes = self.power_spectra[injected_indices].astype(np.int64)
-                codes -= np.rint(
-                    injection["injected_powers"] / self.quant_step
-                ).astype(np.int64)
+                codes -= np.rint(injection["injected_powers"] / self.quant_step).astype(
+                    np.int64
+                )
                 self.power_spectra[injected_indices] = np.clip(codes, 0, None)
             else:
                 self.power_spectra[injected_indices] -= injection[
                     "injected_powers"
                 ].astype(self.power_spectra.dtype)
         self.injections = []
+
+    def make_same_weight(self, min_weight=1.0):
+        """Change the weights to have all the same values"""
+        fractions = self.get_bin_weights_fraction()
+        factors = 1 / fractions
+        factors[fractions < min_weight] = 0
+        self.power_spectra[:] = self.power_spectra * factors[None, :]
+        bad_freq_sample = np.arange(len(self.freq_labels))[factors == 0]
+        self.bad_freq_indices = [
+            bad_freq_sample,
+        ] * self.num_days
+
+    def remove_rednoise(self, rn_dict=dict(b0=10, bmax=10000), nthreads=8):
+        """Run rednoise normalisation on the power spectrum"""
+        self.move_to_shared_memory()
+        pool = Pool(processes=nthreads)
+        pool.map(
+            partial(
+                remove_rednoise_from_pspec_row,
+                power_spectra_shared_dict=self.power_spectra_shared_dict,
+                rn_dict=rn_dict,
+            ),
+            range(self.power_spectra.shape[0]),
+        )
+        pool.close()
+        pool.join()
+        self.power_spectra *= self.num_days / np.log(2)
+
+
+def remove_rednoise_from_pspec_row(
+    dm_index, power_spectra_shared_dict, rn_dict=dict(b0=10, bmax=10000)
+):
+    """Run rednoise normalisation on a single row of the power spectrum"""
+    power_spectra, shared_spectra = recreate_shared_array(power_spectra_shared_dict)
+    rednoise_normalise(
+        power_spectra[dm_index],
+        **rn_dict,
+        get_medians=False,
+        ignore_zeros=True,
+        out=power_spectra[dm_index],
+    )
+    shared_spectra.close()
 
 
 @attrs
@@ -841,10 +897,10 @@ class PowerSpectraDetections:
 
     @obs_id.validator
     def _validate_obs_id(self, attribute, value):
-        if type(value) != list:
+        if type(value) is not list:
             raise AttributeError(f"The data type of {attribute.name} is not list.")
         for val in value:
-            if type(val) != str:
+            if type(val) is not str:
                 raise AttributeError(f"The elements of {attribute.name} are not str.")
 
     @classmethod

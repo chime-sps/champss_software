@@ -158,7 +158,11 @@ def dedisperse_streaming(
         zero = 128 if packed else 0
         # Two full-width buffers: the FDMT reads one while the next block fills the other
         buffers = [
-            np.full((skybeam.nchan, chunk_size), zero, dtype=np.uint8 if packed else np.float32)
+            np.full(
+                (skybeam.nchan, chunk_size),
+                zero,
+                dtype=np.uint8 if packed else np.float32,
+            )
             for _ in range(2)
         ]
         nthreads = max(1, int(expand_threads))
@@ -171,18 +175,33 @@ def dedisperse_streaming(
             if packed:
                 tasks = [
                     row_pool.submit(
-                        expand_u8_into, coded.codes[a:b], coded.parts[a:b],
-                        coded.params[a:b], coded.rowp[a:b], *coded.layout, start, stop,
-                        buf, flipped_rows[a:b], step,
+                        expand_u8_into,
+                        coded.codes[a:b],
+                        coded.parts[a:b],
+                        coded.params[a:b],
+                        coded.rowp[a:b],
+                        *coded.layout,
+                        start,
+                        stop,
+                        buf,
+                        flipped_rows[a:b],
+                        step,
                     )  # fmt: skip
                     for a, b in groups
                 ]
             else:
                 tasks = [
                     row_pool.submit(
-                        expand_values_into, coded.codes[a:b], coded.parts[a:b],
-                        coded.params[a:b], coded.rowp[a:b], *coded.layout, start, stop,
-                        buf, flipped_rows[a:b],
+                        expand_values_into,
+                        coded.codes[a:b],
+                        coded.parts[a:b],
+                        coded.params[a:b],
+                        coded.rowp[a:b],
+                        *coded.layout,
+                        start,
+                        stop,
+                        buf,
+                        flipped_rows[a:b],
                     )  # fmt: skip
                     for a, b in groups
                 ]
@@ -221,7 +240,10 @@ def dedisperse_streaming(
             block = pending.result()
             if stop < ntbin:
                 pending = prefetcher.submit(
-                    expand_block, buffers[(k + 1) % 2], stop, min(stop + chunk_size, ntbin)
+                    expand_block,
+                    buffers[(k + 1) % 2],
+                    stop,
+                    min(stop + chunk_size, ntbin),
                 )
         elif channels is None:
             block = spectra[:, start : start + chunk_size]
@@ -257,20 +279,30 @@ def dedisperse_streaming(
         row_pool.shutdown()
 
     return make_time_series(
-        dedisp, dt_trials, skybeam, freq_bottom, freq_top, tsamp, shared_memory=shm,
+        dedisp,
+        dt_trials,
+        skybeam,
+        freq_bottom,
+        freq_top,
+        tsamp,
+        shared_memory=shm,
         scale=None if series_k is None else series_k * step,
     )
 
 
 def make_time_series(
-    dedisp, dt_trials, skybeam, freq_bottom, freq_top, tsamp, shared_memory=None,
+    dedisp,
+    dt_trials,
+    skybeam,
+    freq_bottom,
+    freq_top,
+    tsamp,
+    shared_memory=None,
     scale=None,
 ):
     """Wrap dedispersed data, labelled by delay across the band, with its DMs."""
     dms = (
-        np.asarray(dt_trials)
-        / DM_CONSTANT
-        / (1 / freq_bottom**2 - 1 / freq_top**2)
+        np.asarray(dt_trials) / DM_CONSTANT / (1 / freq_bottom**2 - 1 / freq_top**2)
     ) * tsamp
 
     dts = DedispersedTimeSeries(
@@ -282,6 +314,7 @@ def make_time_series(
         obs_id=skybeam.obs_id,
         shared_memory=shared_memory,
         scale=scale,
+        nchan=skybeam.nchan,
     )
 
     return dts

@@ -302,7 +302,10 @@ def valid_bins(bins, n):
     return (
         isinstance(bins, np.ndarray)
         and bins.dtype == np.int64
-        and (bins.size == 0 or (bins[0] >= 0 and bins[-1] < n and np.all(np.diff(bins) > 0)))
+        and (
+            bins.size == 0
+            or (bins[0] >= 0 and bins[-1] < n and np.all(np.diff(bins) > 0))
+        )
     )
 
 
@@ -556,7 +559,9 @@ class PowerSpectraCreation:
             if coded and self.nbit != 32:
                 raise ValueError("quant_step needs nbit 32.")
             target_dtype = np.uint16 if coded else np.dtype(f"float{self.nbit}")
-            buffer_size = int(target_shape[0] * target_shape[1] * np.dtype(target_dtype).itemsize)
+            buffer_size = int(
+                target_shape[0] * target_shape[1] * np.dtype(target_dtype).itemsize
+            )
             power_spectra_shared = shared_memory.SharedMemory(
                 create=True, size=buffer_size
             )
@@ -567,7 +572,8 @@ class PowerSpectraCreation:
             float_shared = None
             if coded:
                 float_rows = sorted(
-                    {0} | {int(r) for r in self.float_rows if 0 <= int(r) < target_shape[0]}
+                    {0}
+                    | {int(r) for r in self.float_rows if 0 <= int(r) < target_shape[0]}
                 )
                 float_shared = shared_memory.SharedMemory(
                     create=True, size=len(float_rows) * target_shape[1] * 4
@@ -612,7 +618,9 @@ class PowerSpectraCreation:
                         quant_step=self.quant_step,
                         float_rows=float_rows,
                         ts_scale=getattr(dedisp_time_series, "scale", None),
-                        float_target_name=None if float_shared is None else float_shared.name,
+                        float_target_name=None
+                        if float_shared is None
+                        else float_shared.name,
                     ),
                     row_ranges,
                 )
@@ -628,14 +636,18 @@ class PowerSpectraCreation:
             if coded:
                 parts = [info[3] for info in median_info]
                 overflow = {
-                    key: np.concatenate([part[k] for part in parts]) if parts else np.empty(0)
+                    key: np.concatenate([part[k] for part in parts])
+                    if parts
+                    else np.empty(0)
                     for k, key in enumerate(("row", "bin", "power"))
                 }
                 overflow["row"] = overflow["row"].astype(np.int64)
                 overflow["bin"] = overflow["bin"].astype(np.int64)
                 overflow["power"] = overflow["power"].astype(np.float32)
                 held = np.ndarray(
-                    (len(float_rows), target_shape[1]), np.float32, buffer=float_shared.buf
+                    (len(float_rows), target_shape[1]),
+                    np.float32,
+                    buffer=float_shared.buf,
                 )
                 float_row_arrays = {r: held[k].copy() for k, r in enumerate(float_rows)}
                 del held
@@ -720,6 +732,7 @@ class PowerSpectraCreation:
             quant_step=self.quant_step,
             overflow=overflow,
             float_rows=float_row_arrays,
+            nchan=dedisp_time_series.nchan,
         )
 
     @staticmethod
@@ -818,7 +831,9 @@ class PowerSpectraCreation:
             if float_target_name is not None:
                 float_shared = shared_memory.SharedMemory(name=float_target_name)
                 float_spectra = np.ndarray(
-                    (len(float_rows), target_shape[1]), np.float32, buffer=float_shared.buf
+                    (len(float_rows), target_shape[1]),
+                    np.float32,
+                    buffer=float_shared.buf,
                 )
 
         all_medians = []
@@ -887,8 +902,8 @@ class PowerSpectraCreation:
                             row[0] = 0
                         zeroed = True
                 else:
-                    power_spectrum[1:], medians, scale = rednoise_normalise(
-                        power_spectrum[1:], **rednoise_config
+                    _, medians, scale = rednoise_normalise(
+                        power_spectrum[1:], out=power_spectrum[1:], **rednoise_config
                     )
                 all_medians.append(medians)
                 all_scales.append(scale)
@@ -913,7 +928,9 @@ class PowerSpectraCreation:
                 k = float_pos.get(int(dm_index))
                 if k is not None and float_spectra is not None:
                     float_spectra[k] = row
-                n = encode_daily(row, inv_step, power_spectra[dm_index], over_bin, over_power)
+                n = encode_daily(
+                    row, inv_step, power_spectra[dm_index], over_bin, over_power
+                )
                 if n:
                     over_parts[0].append(np.full(n, dm_index, dtype=np.int64))
                     over_parts[1].append(over_bin[:n].copy())
@@ -1269,8 +1286,10 @@ class PowerSpectraCreation:
             zero_dm_ts = self.zeropad_ts(zero_dm_ts, self.padded_length, self.normalise)
             zero_dm_spectrum = self.run_rfft(zero_dm_ts)
             zero_dm_power_spectrum = np.abs(zero_dm_spectrum) ** 2
-            zero_dm_power_spectrum[1:], medians, scales = rednoise_normalise(
-                zero_dm_power_spectrum[1:], **self.rednoise_config
+            _, medians, scales = rednoise_normalise(
+                zero_dm_power_spectrum[1:],
+                out=zero_dm_power_spectrum[1:],
+                **self.rednoise_config,
             )
             if self.barycentring_mode == "Fourier" and self.barycentric_cleaning:
                 # Should this used before the rednoise normalisation?
